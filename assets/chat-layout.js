@@ -225,13 +225,13 @@
       inside(area, (box.x0 + box.x1) / 2, centerY(box)));
   }
 
-  function inkColumns(pixels, tone, area) {
+  function inkColumns(pixels, tone, area, contrast = 46) {
     const columns = [];
     for (let x = Math.ceil(area.x0); x < area.x1; x++) {
       let top = Infinity;
       let bottom = 0;
       for (let y = Math.ceil(area.y0); y < area.y1; y++) {
-        if (distance(pixels.data, pixelIndex(pixels, x, y), tone) > 46) {
+        if (distance(pixels.data, pixelIndex(pixels, x, y), tone) > contrast) {
           top = Math.min(top, y);
           bottom = y + 1;
         }
@@ -805,8 +805,9 @@
 
   function portraitShapes(pixels, tone, top, minimum, maximum, pane, requireColor = true) {
     const start = Math.max(0, Math.floor(top));
-    const sharp = components(pixels, tone, start, pixels.height, 48, 0, pane);
-    const colors = components(pixels, tone, start, pixels.height, 32, 24, pane);
+    const end = Math.min(pixels.height, Math.ceil(pane?.y1 ?? pixels.height));
+    const sharp = components(pixels, tone, start, end, 48, 0, pane);
+    const colors = components(pixels, tone, start, end, 32, 24, pane);
     const portraits = avatarCandidates([...sharp, ...colors], minimum, maximum)
       .filter(box => !requireColor || colorShare(pixels, box) >= .18)
       .sort((a, b) => {
@@ -835,27 +836,31 @@
     });
   }
 
-  function listName(lines, avatar, end, below = false, desktop = false) {
+  function listName(lines, avatar, end, below = false, desktop = false, cell = null) {
     const size = length(avatar);
-    const area = below ? { x0: avatar.x0 - .12 * size, x1: avatar.x1 + .12 * size,
-      y0: avatar.y1 + .04 * size, y1: avatar.y1 + .50 * size } :
-      { x0: avatar.x1 + .06 * size, x1: Math.min(avatar.x1 + 4 * size, end),
+    const area = below ? { x0: cell?.x0 ?? avatar.x0 - .12 * size, x1: cell?.x1 ?? avatar.x1 + .12 * size,
+      y0: avatar.y1 + .04 * size, y1: avatar.y1 + .53 * size } :
+      { x0: avatar.x1 + .06 * size, x1: desktop ? end : Math.min(avatar.x1 + 4 * size, end),
         y0: avatar.y0 - .06 * size, y1: avatar.y0 + (desktop ? .69 : .51) * size };
     const choices = [];
     for (const line of lines) {
       const spans = spanBoxes(line, area);
       if (!spans.length) continue;
-      const label = line.text.slice(spans[0].start, spans.at(-1).end);
-      if (!/\p{L}/u.test(label) || /[:：[\]]/.test(label) || label.length > 38 || (desktop && !desktopLabel(label))) continue;
-      const box = bounds(spans.map(span => span.box));
+      const start = spans[0].start;
+      const label = line.text.slice(start, spans.at(-1).end).trimEnd();
+      const clock = desktop && !below && label.match(/\s+(?:\d{1,2}\s*[:：]\s*\d{2}(?:\s*[ap]m)?|\d{1,2}\s*月\s*\d{1,2}\s*日|昨天|前天|yesterday)$/iu);
+      const title = clock ? label.slice(0, clock.index).trimEnd() : label;
+      if (!/\p{L}/u.test(title) || /[:：]/u.test(title) || (!desktop && /[\[\]]/u.test(title)) ||
+          title.length > 54 || (desktop && !desktopLabel(title))) continue;
+      const box = boxForRange(line, start, start + title.length);
       if (box.x0 < area.x0 - .15 * size || !below && box.x0 - avatar.x1 > .70 * size ||
           height(box) < .12 * size || height(box) > .64 * size) continue;
-      choices.push({ box, label });
+      choices.push({ box, label: title });
     }
     return choices.sort((a, b) => a.box.y0 - b.box.y0)[0] || null;
   }
 
-  function sidebarPortraits(pixels, lines, shapes, end, minimum, maximum, desktop = false) {
+  function sidebarPortraits(pixels, lines, shapes, end, minimum, maximum, desktop = false, tabbed = false) {
     const sidebar = shapes.filter(box => box.x1 <= end && width(box) >= minimum && width(box) <= maximum);
     const named = sidebar.map(avatar => ({ avatar, name: listName(lines, avatar, end, false, desktop) })).filter(({ name }) => name);
     let lane = [];
@@ -864,26 +869,56 @@
       if (aligned.length > lane.length) lane = aligned;
     }
     if (lane.length < (desktop ? 2 : 3)) return { entries: [], bounds: null };
+    if (tabbed) {
+      const anchors = [...lane];
+      const topRow = Math.min(...anchors.map(row => row.avatar.y0));
+      const topIcons = sidebar.filter(box => box.y1 + .25 * length(box) < topRow);
+      for (const avatar of sidebar) {
+        if (lane.some(row => overlap(row.avatar, avatar) > .65) ||
+            !anchors.some(row => closeLane(row.avatar, avatar))) continue;
+        if (topIcons.includes(avatar) && topIcons.filter(peer =>
+          Math.abs(centerY(peer) - centerY(avatar)) <= .28 * length(avatar) &&
+          Math.abs(width(peer) - width(avatar)) <= .35 * width(avatar)).length >= 3) continue;
+        const size = length(avatar);
+        // The shortcut caption is centered below its icon, outside the list's title column.
+        const rowText = lines.some(({ box }) => box.x0 >= avatar.x1 + .10 * size &&
+          box.x0 <= avatar.x1 + 1.4 * size && centerY(box) >= avatar.y0 && centerY(box) <= avatar.y1 + .4 * size);
+        if (rowText || avatar.y0 >= topRow) {
+          lane.push({ avatar, name: listName(lines, avatar, end, false, true) });
+        }
+      }
+    }
     lane.sort((a, b) => a.avatar.y0 - b.avatar.y0);
     const first = lane[0].avatar;
     const rowSize = Math.round(length(first));
     const gaps = lane.slice(1).map(({ avatar }, i) => avatar.y0 - lane[i].avatar.y0)
-      .filter(gap => gap >= rowSize * 1.04 && gap <= 1.65 * rowSize).sort((a, b) => a - b);
+      .filter(gap => gap >= rowSize * 1.04 && gap <= (tabbed ? 2.2 : 1.65) * rowSize).sort((a, b) => a - b);
     if (gaps.length >= 2) {
       const middle = Math.floor(gaps.length / 2);
       const pitch = Math.round((gaps[middle] + gaps[Math.floor((gaps.length - 1) / 2)]) / 2);
-      for (let y = first.y0 + pitch; y + .34 * rowSize < pixels.height; y += pitch) {
+      const start = tabbed && first.y0 - pitch >= .12 * pixels.height ? first.y0 - pitch : first.y0 + pitch;
+      for (let y = start; y + .34 * rowSize < pixels.height; y += pitch) {
         const avatar = { x0: first.x0, x1: first.x1, y0: y, y1: Math.min(pixels.height, y + rowSize) };
-        if (lane.some(row => overlap(avatar, row.avatar) > .55) || colorShare(pixels, avatar) < .16) continue;
+        if (lane.some(row => overlap(avatar, row.avatar) > .55)) continue;
         const name = listName(lines, avatar, end, false, desktop);
         const clipped = height(avatar) < rowSize;
-        if (name || clipped) lane.push({ avatar: { ...avatar, clipped }, name });
+        if ((!name && !clipped) || colorShare(pixels, avatar) < (tabbed ? .10 : .16)) continue;
+        lane.push({ avatar: { ...avatar, clipped }, name });
       }
     }
     const shortcuts = sidebar.filter(box => box.y1 < first.y0 - .35 * rowSize &&
       Math.abs(width(box) - rowSize) <= .35 * rowSize);
     const strip = shortcuts.filter(box => shortcuts.filter(other => Math.abs(other.y0 - box.y0) < .30 * rowSize).length >= 3);
-    const entries = [...lane, ...strip.map(avatar => ({ avatar, name: listName(lines, avatar, end, true) }))];
+    const ordered = [...strip].sort((a, b) => a.x0 - b.x0);
+    const shortcutsWithNames = ordered.map((avatar, i) => {
+      const size = length(avatar);
+      const cell = tabbed ? {
+        x0: ordered[i - 1] ? (ordered[i - 1].x1 + avatar.x0) / 2 : Math.max(0, avatar.x0 - .5 * size),
+        x1: ordered[i + 1] ? (avatar.x1 + ordered[i + 1].x0) / 2 : Math.min(end, avatar.x1 + .5 * size),
+      } : null;
+      return { avatar, name: listName(lines, avatar, end, true, tabbed, cell), shortcut: true };
+    });
+    const entries = [...lane, ...shortcutsWithNames];
     return { entries, bounds: { x0: Math.max(0, first.x0 - .18 * rowSize), x1: end,
       y0: Math.min(first.y0, ...strip.map(box => box.y0)) - 3, y1: pixels.height } };
   }
@@ -1379,7 +1414,7 @@
     return /\p{L}/u.test(value) || /^\+?[\d ()-]{7,}$/u.test(value);
   }
 
-  function desktopConversationList(pixels, lines, pane, profiles) {
+  function desktopConversationList(pixels, lines, pane, profiles, tabbed = false) {
     if (!pane) return { entries: [], bounds: null };
     const tone = dominantTone(pixels, pane);
     if (!tone) return { entries: [], bounds: null };
@@ -1388,13 +1423,169 @@
     const minimum = Math.max(11, .47 * typical);
     const maximum = Math.max(minimum + 5, 1.8 * typical);
     const shapes = portraitShapes(pixels, tone, pane.y0 ?? 0, minimum, maximum, pane, false);
-    return sidebarPortraits(pixels, lines, shapes, pane.x1, minimum, maximum, true);
+    if (tabbed) {
+      const tiles = components(pixels, tone, 0, pixels.height, 31, 0, pane).filter(box =>
+        height(box) >= typical && height(box) <= 2.5 * typical && box.fill > .65 &&
+        (width(box) >= .55 * width(pane) || (box.y0 < .16 * pixels.height &&
+          width(box) >= 1.25 * typical && width(box) <= 1.9 * typical)));
+      for (const tile of tiles) {
+        const selectedTone = dominantTone(pixels, tile);
+        if (!selectedTone) continue;
+        for (const avatar of portraitShapes(pixels, selectedTone, tile.y0, minimum, maximum, tile, false)) {
+          if (!shapes.some(box => overlap(box, avatar) >= .75)) shapes.push(avatar);
+        }
+      }
+    }
+    return { ...sidebarPortraits(pixels, lines, shapes, pane.x1, minimum, maximum, true, tabbed), pane };
   }
 
-  function desktopTitle(pixels, lines, pane, firstMessage) {
-    const before = Math.min(firstMessage, .36 * pixels.height);
+  function workspaceTabs(pixels, lines, pane) {
+    const imageHeight = pixels.height;
+    const tabs = [/消息|\bmessages?\b/iu, /文件|\bfiles\b/iu, /云文档|\b(?:cloud )?docs\b/iu, /群公告|\bannouncements?\b/iu];
+    const labels = lines.filter(({ box }) => box.x0 >= pane.x0 && box.x1 <= pane.x1 &&
+      box.y0 >= .035 * imageHeight && box.y1 <= .14 * imageHeight && height(box) <= .044 * imageHeight)
+      .map(({ box, text }) => ({ box, text: speakerKey(text) })).filter(({ text }) => tabs.some(tab => tab.test(text)));
+    for (const { box } of labels) {
+      const row = labels.filter(label => Math.abs(centerY(label.box) - centerY(box)) <= .6 * height(box));
+      if (Math.min(...row.map(label => label.box.x0)) > pane.x0 + .27 * width(pane)) continue;
+      if (tabs.filter(tab => row.some(({ text }) => tab.test(text))).length >= 3) return bounds(row.map(label => label.box));
+    }
+
+    // Sparse OCR sometimes joins the avatar, tabs and controls into one tall line.
+    const divider = headerDivider(pixels, .16 * imageHeight, pane);
+    if (!divider || divider < .061 * imageHeight) return null;
+    const tone = dominantTone(pixels, { ...pane, y1: divider });
+    if (!tone) return null;
+    const shapes = components(pixels, tone, 0, divider, 24, 0, pane);
+    const portrait = avatarCandidates(shapes, .36 * divider, .78 * divider).find(box =>
+      box.x0 <= pane.x0 + .066 * width(pane) && box.y0 <= .42 * divider && box.y1 >= .53 * divider);
+    if (!portrait) return null;
+    return shapes.find(box => {
+      if (box.x0 < portrait.x1 - 2 || box.x0 - portrait.x1 > .55 * width(portrait) ||
+          box.y0 < .48 * divider || box.y1 < .79 * divider || box.y1 >= divider ||
+          width(box) < 1.53 * height(box) || width(box) > 3.7 * height(box) || box.fill < .76) return false;
+      const { color, flatness } = surface(pixels, box, tone);
+      if (flatness < .72 || color[2] - color[0] < 19 || color[2] - color[1] < 8) return false;
+      const controls = shapes.filter(other => other.x0 >= box.x1 + .22 * height(box) &&
+        other.x0 - box.x1 < 8 * width(box) && centerY(other) >= box.y0 && centerY(other) <= box.y1 &&
+        height(other) >= .24 * height(box) && height(other) <= .75 * height(box));
+      return controls.some(a => controls.some(b => b.x0 - a.x1 >= 1.5 * height(box)));
+    }) || null;
+  }
+
+  function previewSender(line, area) {
+    const parts = spanBoxes(line, area);
+    if (!parts.length) return null;
+    const start = parts[0].start;
+    const text = line.text.slice(start, parts.at(-1).end);
+    const sender = text.match(/^\s*([^:@＠：\[\]]{2,38}?)\s*[:：]\s*(?=\S)/u);
+    if (!sender || !desktopLabel(sender[1])) return null;
+    const offset = start + sender[0].indexOf(sender[1]);
+    return boxForRange(line, offset, offset + sender[1].length);
+  }
+
+  function workspacePreviews(pixels, lines, { entries, bounds: sidebar }) {
+    const names = [], crops = [];
+    if (!sidebar) return { names, crops };
+    for (const { avatar, name, shortcut } of entries) {
+      if (shortcut) continue;
+      const size = length(avatar);
+      const area = { x0: avatar.x1 + .10 * size, x1: Math.min(sidebar.x1, avatar.x1 + 5.8 * size),
+        y0: Math.max(avatar.y0 + .59 * size, (name?.box.y1 ?? avatar.y0) + .12 * size),
+        y1: Math.min(pixels.height, avatar.y1 + .36 * size) };
+      if (area.y0 >= area.y1) continue;
+      const expectedLeft = avatar.x1 + .86 * size;
+      const sender = lines.filter(line => line.box.y1 > area.y0 && line.box.y0 < area.y1)
+        .map(line => previewSender(line, area))
+        .find(box => box && box.x0 <= expectedLeft && height(box) <= .51 * size);
+      if (sender) {
+        names.push(sender);
+        continue;
+      }
+      const tone = dominantTone(pixels, area);
+      if (!tone) continue;
+      const row = textRows(pixels, tone, area).find(box => height(box) >= .11 * size && height(box) <= .47 * size);
+      if (!row) continue;
+      const box = toolbarText(pixels, tone, { ...area, ...row }, Math.max(4, .38 * size), expectedLeft - area.x0);
+      if (box && width(box) >= size && box.x0 <= expectedLeft) crops.push(box);
+    }
+    return { names, crops };
+  }
+
+  function workspaceNickname(pixels, tone, lines, { avatar, bubble, size, side }, pane) {
+    if (side !== "left" || !tone || !bubble.hasText || bubble.y0 - avatar.y0 < .36 * size) return null;
+    const area = { x0: bubble.x0 + .10 * size, x1: Math.min(pane.x1, bubble.x0 + 5.7 * size),
+      y0: Math.max(0, avatar.y0 - .04 * size), y1: Math.min(bubble.y0 - .06 * size, avatar.y0 + .73 * size) };
+    for (const line of lines) {
+      const parts = spanBoxes(line, area);
+      if (!parts.length || (line.confidence ?? 70) < 43) continue;
+      const start = parts[0].start, end = parts.at(-1).end;
+      const label = line.text.slice(start, end).trim();
+      const box = bounds(parts.map(part => part.box));
+      if (desktopLabel(label) && box.x0 <= bubble.x0 + 1.8 * size && height(box) >= .15 * size &&
+          height(box) <= .53 * size && box.y1 <= bubble.y0 - 1) return { box, label, line, start, end };
+    }
+    const columns = inkColumns(pixels, tone, area, 70);
+    const first = columns.find(column => height(column) >= .13 * size);
+    if (!first || first.x0 > bubble.x0 + 1.8 * size) return null;
+    const box = pixelNickname(pixels, tone, { ...area, x0: Math.max(area.x0, first.x0 - 2) },
+      first.x0, "left", size, Math.max(4, .48 * size));
+    return box && width(box) >= .32 * size ? { box, label: "" } : null;
+  }
+
+  function workspaceInput(pixels, lines, pane) {
+    const bottom = Math.floor(.77 * pixels.height);
+    const tone = dominantTone(pixels, { ...pane, y0: bottom });
+    if (!tone) return null;
+    const field = components(pixels, tone, bottom, pixels.height, 30, 0, pane)
+      .filter(box => width(box) >= .56 * width(pane) && height(box) >= .033 * pixels.height &&
+        height(box) <= .14 * pixels.height && box.fill <= .36 && box.y1 >= .91 * pixels.height)
+      .sort((a, b) => b.y1 - a.y1)[0];
+    if (!field) return null;
+    const area = { ...field, x1: Math.min(field.x1, field.x0 + .55 * width(field)) };
+    for (const line of lines) {
+      const parts = spanBoxes(line, area);
+      if (!parts.length) continue;
+      const start = parts[0].start, end = parts.at(-1).end;
+      const value = line.text.slice(start, end);
+      const prefix = value.match(/^\s*(?:发\s*送\s*给|send to|message to)\s*[:：]?\s*/iu);
+      if (!prefix || !desktopLabel(value.slice(prefix[0].length)) || parts[0].box.x0 > field.x0 + height(field)) continue;
+      const target = boxForRange(line, start + prefix[0].length, end);
+      if (target && target.y0 >= field.y0 && target.y1 <= field.y1 && height(target) <= .6 * height(field)) return { field, target };
+    }
+    return { field, target: null };
+  }
+
+  function workspaceAvatars(pixels, pane, header, sidebar) {
+    const avatars = [];
+    const { tabs, bodyTop } = header;
+    const widthOfRail = sidebar.pane?.x0 ?? 0;
+    if (sidebar.bounds && widthOfRail >= 32 && widthOfRail <= .15 * pixels.width) {
+      const rail = { x0: 0, x1: widthOfRail, y0: Math.min(.048 * pixels.height, .61 * widthOfRail),
+        y1: Math.min(.17 * pixels.height, 1.45 * widthOfRail) };
+      const tone = dominantTone(pixels, rail);
+      if (tone) {
+        const account = portraitShapes(pixels, tone, rail.y0, .30 * widthOfRail, .74 * widthOfRail, rail)
+          .filter(box => box.y0 > rail.y0 + 2 && box.y1 < rail.y1 && Math.abs((box.x0 + box.x1 - widthOfRail) / 2) < .19 * widthOfRail)
+          .sort((a, b) => a.y0 - b.y0)[0];
+        if (account) avatars.push(account);
+      }
+    }
+    const tools = { x0: Math.floor(pane.x0 + .64 * width(pane)), x1: pane.x1, y1: tabs.y0 };
+    const tone = dominantTone(pixels, tools);
+    if (tone) {
+      const size = header.portrait ? length(header.portrait) : .54 * bodyTop;
+      avatars.push(...portraitShapes(pixels, tone, 0, .34 * size, .64 * size, tools)
+        .filter(box => box.y0 > .10 * tabs.y0 && box.y1 <= tabs.y0 && colorShare(pixels, box) >= .34));
+    }
+    return avatars;
+  }
+
+  function desktopTitle(pixels, lines, pane, firstMessage, tabs = null) {
+    const before = Math.min(Math.max(firstMessage, tabs ? tabs.y1 + .02 * pixels.height : 0), .36 * pixels.height);
     const divider = headerDivider(pixels, before, pane, true);
-    const bottom = divider ?? before;
+    const bottom = divider ?? (tabs ? tabs.y1 + .3 * height(tabs) : before);
+    const titleBottom = tabs?.y0 ?? bottom;
     const top = Math.max(0, bottom - Math.min(.17 * pixels.height, .24 * width(pane)));
     const middle = (pane.x0 + pane.x1) / 2;
     const tone = dominantTone(pixels, { ...pane, y0: top, y1: Math.max(top, bottom - 2) });
@@ -1402,7 +1593,8 @@
     const titles = [];
     for (const line of lines) {
       const { box, text, confidence } = line;
-      if (box.y0 < top || box.y1 >= bottom || box.x0 < pane.x0 + 4 || box.x1 > pane.x1 - 4 ||
+      if (box.y0 < top || box.y1 >= titleBottom || box.x0 < pane.x0 + 4 || box.x1 > pane.x1 - 4 ||
+          (tabs && box.x0 > pane.x0 + .36 * width(pane)) ||
           height(box) < 8 || (confidence ?? 70) < 31 || width(box) > .66 * width(pane)) continue;
       const center = (box.x0 + box.x1) / 2;
       const centered = Math.abs(center - middle) <= .20 * width(pane);
@@ -1439,8 +1631,19 @@
         priority: 5 * Number(!!portrait) + 4 * Number(!!prefix) + Number(centered) });
     }
     const selected = titles.sort((a, b) => b.priority - a.priority || a.title.y0 - b.title.y0)[0];
-    return selected && { kind: "desktop", title: selected.title, portrait: selected.portrait, pane,
-      bodyTop: divider !== null ? divider + 1 : selected.title.y1, confirmed: selected.confirmed };
+    if (!selected && !tabs) return null;
+    const portrait = selected?.portrait || (tabs && avatarCandidates(shapes, .34 * bottom, .78 * bottom)
+      .find(box => box.x0 <= pane.x0 + .055 * width(pane) && box.y0 < .60 * titleBottom));
+    let title = selected?.title;
+    if (!title && tabs && portrait && tone) {
+      const size = length(portrait);
+      const ink = toolbarText(pixels, tone, { x0: portrait.x1 + .08 * size,
+        x1: Math.min(pane.x1, portrait.x1 + 6.3 * size), y0: top, y1: tabs.y0 - .09 * size },
+      Math.max(5, .34 * size), .72 * size);
+      if (ink && height(ink) >= .13 * size && height(ink) <= .69 * size && width(ink) > .36 * size) title = ink;
+    }
+    return { kind: "desktop", title, portrait: portrait || undefined, pane, tabs,
+      bodyTop: divider !== null ? divider + 1 : tabs ? bottom : title.y1, confirmed: !!selected?.confirmed };
   }
 
   function textBubble(pixels, line, pane) {
@@ -1519,7 +1722,7 @@
     return flowing.some(({ hasText }) => hasText) ? flowing.sort((a, b) => a.y0 - b.y0) : [];
   }
 
-  function desktopChat(pixels, lines, pane, scan, sidebar) {
+  function desktopChat(pixels, lines, pane, scan, sidebar, tabs = null) {
     const composer = lines.some(({ box, text }) => box.x0 >= pane.x0 && box.x1 <= pane.x1 &&
       box.y0 >= .74 * pixels.height &&
       /^(?:imessage|message|(?:type|write|send) (?:a |your )?message|(?:输入|发送|写)消息|说点什么|输入内容)[\s.…]*$/iu.test(speakerKey(text)));
@@ -1528,7 +1731,7 @@
     const bubbles = desktopBubbles(pixels, lines, pane, scan, allowShort);
     // The window title and its portrait can resemble a paired row near the top of the pane.
     const first = bubbles[0]?.y0 ?? Math.min(...scan.profiles.map(({ bubble }) => bubble.y0));
-    const header = Number.isFinite(first) ? desktopTitle(pixels, lines, pane, first) : null;
+    const header = Number.isFinite(first) ? desktopTitle(pixels, lines, pane, first, tabs) : null;
     const bodyTop = header?.bodyTop ?? 0;
     const pairs = scan.profiles.filter(({ bubble }) => centerY(bubble) >= bodyTop);
     const hasAvatarLane = pairs.some(({ avatar, side }) => {
@@ -1547,13 +1750,37 @@
       sidebarAvatars: sidebar.entries.map(({ avatar }) => avatar),
       sidebarNames: sidebar.entries.flatMap(({ name }) => name ? [name.box] : []),
     };
-    if (header?.portrait || (header && !scan.groupTitle)) {
+    if (tabs) {
+      conversation.header = header;
+      conversation.groupTitle = header.confirmed ? header.title : null;
+      conversation.titleCrop = null;
+    } else if (header?.portrait || (header && !scan.groupTitle)) {
       conversation.header = { ...header, title: scan.groupTitle || header.title };
       if (header.confirmed || scan.groupTitle) conversation.groupTitle = conversation.header.title;
     }
     conversation.messages = scan.messages.filter(box => centerY(box) >= bodyTop);
     for (const bubble of bubbles) {
       if (!conversation.messages.some(box => overlap(box, bubble) > .65)) conversation.messages.push(bubble);
+    }
+    if (tabs) {
+      conversation.workspaceTabs = tabs;
+      const input = workspaceInput(pixels, lines, pane);
+      conversation.workspaceComposer = input?.field;
+      conversation.composerTarget = input?.target;
+      const previews = workspacePreviews(pixels, lines, sidebar);
+      conversation.sidebarNames.push(...previews.names);
+      conversation.sidebarPreviewCrops = previews.crops;
+      conversation.chromeAvatars = workspaceAvatars(pixels, pane, header, sidebar);
+      const names = [];
+      for (const profile of pairs) {
+        if (profile.name) continue;
+        profile.name = workspaceNickname(pixels, scan.tone, lines, profile, pane);
+        if (profile.name) names.push(profile.name.box);
+      }
+      if (names.length) {
+        conversation.associatedNames = [...conversation.associatedNames, ...names];
+        regroupDesktopSpeakers(pixels, conversation);
+      }
     }
     return conversation;
   }
@@ -1811,8 +2038,10 @@
       const scan = regionsInPane(pixels, lines, model, crops, pane);
       if (pane.x0 === 0 && pane.x1 === whole.x1) base = scan;
       const previous = panes[index - 1];
-      const sidebar = desktopConversationList(pixels, lines, previous?.x1 === pane.x0 ? previous : null, scan.profiles);
-      const found = desktopChat(pixels, lines, pane, scan, sidebar);
+      const beside = previous && pane.x0 - previous.x1 <= Math.max(5, .012 * pixels.width);
+      const tabs = workspaceTabs(pixels, lines, pane);
+      const sidebar = desktopConversationList(pixels, lines, beside ? previous : null, scan.profiles, !!tabs);
+      const found = desktopChat(pixels, lines, pane, scan, sidebar, tabs);
       if (!found) continue;
       const drawer = panes[index + 1];
       if (drawer?.x0 === pane.x1) {
@@ -1843,7 +2072,7 @@
   }
 
   const chat = { findRegions, pairInputs, matchQuoteSpeakers, titleBounds, additionalPortraits, desktopLabel, memberStatus, messageSenderLayout,
-    messageCaptionCrops, captionNames, stickerRegions };
+    messageCaptionCrops, captionNames, stickerRegions, previewSender };
   if (typeof module !== "undefined") module.exports = chat;
   else window.ChatLayout = chat;
 })();

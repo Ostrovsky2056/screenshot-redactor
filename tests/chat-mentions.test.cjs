@@ -45,6 +45,34 @@ test("reuses known chat nicknames at word boundaries in messages and quotes", ()
   ]);
 });
 
+test("prefers the full known name in an explicit desktop mention", () => {
+  const sender = line("Mira Ray", 5);
+  const body = line("@ Mira Ray please review");
+  assert.deepEqual(findRegions([sender, body], { ...layout, participantNames: [sender.box] }),
+    [{ x0: 32, y0: 28, x1: 112, y1: 37 }]);
+});
+
+test("uses colored mention ink to include an unknown surname and stop before an ordinary word", () => {
+  const mention = line("@ Mira Ray please review");
+  const width = 300, height = 60;
+  const background = [209, 225, 250, 255];
+  const canvas = { width, height, getContext: () => ({ getImageData(x, y, w, h) {
+    const data = new Uint8ClampedArray(w * h * 4);
+    for (let row = 0; row < h; row++) {
+      for (let col = 0; col < w; col++) {
+        const at = x + col;
+        const glyph = mention.spans.find(({ box }) => at >= box.x0 + 2 && at < box.x1 - 1 && y + row >= box.y0 && y + row < box.y1);
+        const ink = glyph?.start < "@ Mira Ray".length ? [31, 75, 182, 255] : [43, 46, 51, 255];
+        data.set(glyph ? ink : background, (row * w + col) * 4);
+      }
+    }
+    return { data };
+  } }) };
+
+  assert.deepEqual(findRegions([mention], { ...layout, workspaceTabs: true }, canvas),
+    [{ x0: 32, y0: 28, x1: 112, y1: 37 }]);
+});
+
 test("keeps ordinary phrases and family references outside automatic name regions", () => {
   const text = ["什么意思", "请张贴公告", "等我哥来", "我们都很高兴", "让大家确认"];
   assert.deepEqual(findRegions(text.map((value, i) => line(value, 25 + 25 * i)), layout), []);

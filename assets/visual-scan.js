@@ -311,7 +311,7 @@
     if (header?.confirmed) chat.groupTitle = header.title;
     if (header && readTitle) {
       const crops = [];
-      if (!chat.groupTitle) crops.push(header.title);
+      if (header.title && !chat.groupTitle) crops.push(header.title);
       if (header.status) crops.push(header.status);
       if (crops.length) {
         const readings = await readTitle(crops).catch(() => null);
@@ -336,6 +336,16 @@
         chat.groupTitle = chat.titleCrop;
       }
     }
+    if (readTitle && chat.sidebarPreviewCrops?.length) {
+      const readings = await readTitle(chat.sidebarPreviewCrops.slice(0, 24)).catch(() => new Map());
+      for (const [area, reading] of readings) {
+        if (!reading.line || !(reading.confidence >= 52)) continue;
+        const height = area.y1 - area.y0;
+        const sender = ChatLayout.previewSender(reading.line, { ...area,
+          x0: area.x0 - 3, x1: area.x1 + 3, y0: area.y0 - 3, y1: area.y1 + 3 });
+        if (sender && sender.x0 <= area.x0 + .55 * height && sender.y1 - sender.y0 <= 1.6 * height) chat.sidebarNames.push(sender);
+      }
+    }
     if (readNicknames && chat.quoteSenders.some(({ box }) => !chat.speakerIds.has(box))) {
       const boxes = chat.profiles.filter(({ name }) => name && !name.label).map(({ name }) => name.box);
       if (boxes.length) {
@@ -344,7 +354,7 @@
       }
     }
     const title = chat.groupTitle;
-    const inTitleBar = box => (header && title && (box.y0 + box.y1) / 2 < header.bodyTop &&
+    const inTitleBar = box => (header && (title || chat.workspaceTabs) && (box.y0 + box.y1) / 2 < header.bodyTop &&
       box.x0 >= header.pane.x0 && box.x1 <= header.pane.x1) || (title && box.y0 < title.y1 &&
       (box.y0 + box.y1) / 2 < title.y1 + .45 * (title.y1 - title.y0) &&
       box.x0 < title.x1 + (title.y1 - title.y0) && box.x1 > title.x0);
@@ -353,8 +363,9 @@
     const sidebar = supplemental?.sidebar || chat.sidebar;
     const inSidebar = box => sidebar && (box.x0 + box.x1) / 2 >= sidebar.x0 &&
       (box.x0 + box.x1) / 2 <= sidebar.x1 && (box.y0 + box.y1) / 2 >= sidebar.y0;
-    const portraits = chat.avatars.filter(box => !inTitleBar(box) && !inSidebar(box));
-    const additionalAvatars = [...(supplemental?.avatars || []), ...(chat.sidebarAvatars || [])];
+    const inComposer = box => chat.workspaceComposer && overlap(chat.workspaceComposer, box) >= .22;
+    const portraits = chat.avatars.filter(box => !inTitleBar(box) && !inSidebar(box) && !inComposer(box));
+    const additionalAvatars = [...(supplemental?.avatars || []), ...(chat.sidebarAvatars || []), ...(chat.chromeAvatars || [])];
     if (header?.kind === "desktop" && header.portrait) additionalAvatars.push(header.portrait);
     for (const box of additionalAvatars) {
       if (!portraits.some(found => overlap(found, box) >= .70)) portraits.push(box);
@@ -366,14 +377,14 @@
     });
     const avatars = portraits.filter(box => !inSticker(box));
     const associatedNames = chat.associatedNames.filter(box =>
-      !inTitleBar(box) && !inSidebar(box) && !inSticker(box) && !supplemental?.artworkLabels.has(box));
+      !inTitleBar(box) && !inSidebar(box) && !inComposer(box) && !inSticker(box) && !supplemental?.artworkLabels.has(box));
     associatedNames.push(...(supplemental?.names || []).filter(box => !inSticker(box)));
-    chat.messages = chat.messages.filter(box => !inSidebar(box) && !inSticker(box));
+    chat.messages = chat.messages.filter(box => !inSidebar(box) && !inComposer(box) && !inSticker(box));
     const quotedLines = new Set(chat.quoteBodies.map(({ line }) => line));
     const useNameFallback = !supplemental || !["centered", "numbered"].includes(header.kind);
     const candidateNames = (useNameFallback ? lines : []).filter(line => !quotedLines.has(line))
       .flatMap(line => nameCandidates(line, readPixels()))
-      .filter(box => !inSidebar(box) && !inTitleBar(box) && !inSticker(box) &&
+      .filter(box => !inSidebar(box) && !inTitleBar(box) && !inComposer(box) && !inSticker(box) &&
         !(chat.commentPane && box.x0 >= chat.commentPane.x0 && box.x1 <= chat.commentPane.x1) &&
         !(chat.groupTitle && overlap(box, chat.groupTitle) > .55) &&
         !chat.messages.some(message => overlap(box, message) > .55))
@@ -381,7 +392,7 @@
     if (candidateNames.length) {
       for (const box of candidateNames) {
         const avatar = adjacentAvatar(readPixels(), box);
-        if (!avatar || inTitleBar(avatar) || inSidebar(avatar) || inSticker(avatar) ||
+        if (!avatar || inTitleBar(avatar) || inSidebar(avatar) || inComposer(avatar) || inSticker(avatar) ||
             (supplemental && !avatars.some(found => overlap(found, avatar) > .55))) continue;
         if (!avatars.some(found => overlap(found, avatar) > .55)) avatars.push(avatar);
         if (!associatedNames.some(found => overlap(found, box) > .75)) associatedNames.push(box);
@@ -393,9 +404,9 @@
         const faces = await findFaces(canvas, detector, current);
         faces.sort((a, b) => (b.x1 - b.x0) * (b.y1 - b.y0) - (a.x1 - a.x0) * (a.y1 - a.y0));
         for (const face of faces) {
-          if (inTitleBar(face) || inSticker(face) || avatars.some(box => overlap(box, face) > .55)) continue;
+          if (inTitleBar(face) || inComposer(face) || inSticker(face) || avatars.some(box => overlap(box, face) > .55)) continue;
           const avatar = enclosingAvatar(readPixels(), face);
-          if (inTitleBar(avatar) || inSidebar(avatar) || inSticker(avatar)) continue;
+          if (inTitleBar(avatar) || inSidebar(avatar) || inComposer(avatar) || inSticker(avatar)) continue;
           if (chat.profiles.length >= 2 && chatSticker(readPixels(), avatar, avatars)) {
             chat.graphics.push(avatar);
             continue;
@@ -407,7 +418,7 @@
       }
     }
     for (const avatar of avatars) {
-      if (header?.portrait === avatar || inSidebar(avatar)) continue;
+      if (header?.portrait === avatar || inSidebar(avatar) || chat.chromeAvatars?.includes(avatar)) continue;
       const nearby = candidateNames.find(name => {
         const gap = Math.max(name.x0 - avatar.x1, avatar.x0 - name.x1);
         const offsetY = Math.abs((name.y0 + name.y1 - avatar.y0 - avatar.y1) / 2);
@@ -448,7 +459,8 @@
       }
     }
     return { ...chat, avatars, stickers, sidebar,
-      associatedNames: [...associatedNames, ...(chat.sidebarNames || []), ...captionNames.map(({ box }) => box)],
+      associatedNames: [...associatedNames, ...(chat.sidebarNames || []), ...captionNames.map(({ box }) => box),
+        ...(chat.composerTarget ? [chat.composerTarget] : [])],
       participantNames: associatedNames,
       addressBodies, knownNameCrops: knownNameCrops.slice(0, 18),
       captionLabels: [...new Set(captionNames.map(({ text }) => text))], faceScanIncomplete,

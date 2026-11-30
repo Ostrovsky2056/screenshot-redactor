@@ -104,8 +104,10 @@
         const start = match.index;
         const end = start + match[0].length;
         if (!hasWordBoundaries(text, start, end)) continue;
-        if (inChat || leftContext(text, start) === 2 || englishAddress.test(text.slice(0, start))) {
-          add(start, match[0], 90);
+        const before = text.slice(0, start);
+        const explicit = /(?<![\p{L}\p{N}_.%+-])@\s*$/u.test(before);
+        if (inChat || leftContext(text, start) === 2 || englishAddress.test(before)) {
+          add(start, match[0], explicit ? 100 : 90);
         }
       }
     }
@@ -270,24 +272,69 @@
     });
   }
 
-  function readingRuns(lines, { avatars, messages, quoteBodies, participantNames, groupTitle, sidebar, stickers = [] }, aliases, canvas) {
+  function blueInk(canvas, box) {
+    const x0 = Math.max(0, Math.floor(box.x0)), y0 = Math.max(0, Math.floor(box.y0));
+    const width = Math.min(canvas.width, Math.ceil(box.x1)) - x0;
+    const height = Math.min(canvas.height, Math.ceil(box.y1)) - y0;
+    if (width <= 0 || height <= 0) return false;
+    const { data } = canvas.getContext("2d").getImageData(x0, y0, width, height);
+    let blue = 0, neutral = 0;
+    for (let i = 0; i < data.length; i += 4) {
+      const r = data[i], g = data[i + 1], b = data[i + 2];
+      if (b >= 95 && r < .72 * b && b - r >= 44 && b - g >= 24) blue++;
+      else if (b < 132 && Math.max(r, g, b) - Math.min(r, g, b) < 38) neutral++;
+    }
+    return blue >= Math.max(3, .025 * width * height) && blue >= 2 * neutral;
+  }
+
+  function coloredMentions(line, start, end, canvas, body) {
+    const text = line.text.slice(start, end);
+    const names = [];
+    for (const sign of text.matchAll(/(?<![\p{L}\p{N}_.%+-])[@＠]\s*/gu)) {
+      const at = start + sign.index;
+      const glyph = boxForRange(line, at, at + 1);
+      if (!glyph || !inside(body, glyph) || !blueInk(canvas, glyph)) continue;
+      const from = at + sign[0].length;
+      const tail = line.text.slice(from, end);
+      const words = tail.matchAll(/(?:^|\s+)([\p{L}\p{N}_][\p{L}\p{M}\p{N}_.’'-]{0,31})/gu);
+      let to = from, lastBox = glyph;
+      for (const word of words) {
+        if (from + word.index !== to) break;
+        const wordEnd = from + word.index + word[0].replace(/[.]+$/u, "").length;
+        if (wordEnd - from > 40) break;
+        const wordStart = from + word.index + word[0].length - word[1].length;
+        const box = boxForRange(line, wordStart, wordEnd);
+        if (!box || !inside(body, box) || box.x0 - lastBox.x1 > 1.25 * (glyph.y1 - glyph.y0) || !blueInk(canvas, box)) break;
+        to = wordEnd;
+        lastBox = box;
+      }
+      if (to > from && !/^(?:all|everyone|channel|here)$/iu.test(line.text.slice(from, to))) names.push({ from, to });
+    }
+    return names;
+  }
+
+  function readingRuns(lines, { avatars, messages, quoteBodies, participantNames, groupTitle, sidebar,
+    workspaceTabs, workspaceComposer, stickers = [] }, aliases, canvas) {
     const quoteStarts = new Map(quoteBodies.map(({ line, start }) => [line, start]));
     const excluded = [...avatars, ...stickers];
     const found = [];
     for (const line of lines) {
       const quoted = quoteStarts.has(line);
       for (const run of runs(line, excluded)) {
-        if (sidebar && inside(sidebar, run.box)) continue;
+        if ((sidebar && inside(sidebar, run.box)) || (workspaceComposer && inside(workspaceComposer, run.box))) continue;
         if (groupTitle && (inside(run.box, groupTitle) || inside(groupTitle, run.box))) continue;
         const start = Math.max(run.start, quoteStarts.get(line) ?? 0);
         if (start >= run.end) continue;
-        const inChat = quoted || messages.some(message => inside(message, run.box)) || participantNames.some(name => {
+        const message = messages.find(box => inside(box, run.box));
+        const inChat = quoted || !!message || participantNames.some(name => {
           const height = name.y1 - name.y0;
           const drop = run.box.y0 - name.y1;
           return drop >= 0 && drop <= 3 * height && Math.abs(run.box.x0 - name.x0) < height;
         });
         if (!inChat && participantNames.some(name => inside(name, run.box))) continue;
-        const matches = ranges(line, start, run.end, aliases, inChat);
+        const colored = workspaceTabs && canvas && message ? coloredMentions(line, start, run.end, canvas, message) : [];
+        const matches = [...colored, ...ranges(line, start, run.end, aliases, inChat).filter(range =>
+          !colored.some(name => name.from < range.to && range.from < name.to))];
         const grid = inChat && canvas && matches.length ? hanGlyphs(line, run, canvas) : null;
         const names = matches.flatMap(({ from, to }) => {
           const estimate = boxForRange(line, from, to);

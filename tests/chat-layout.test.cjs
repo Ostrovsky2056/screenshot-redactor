@@ -490,6 +490,95 @@ for (const app of ["iMessage", "WhatsApp", "Instagram", "小红书私信", "抖�
 }
 
 
+test("recognizes a tabbed desktop workspace across a sidebar gutter and preserves its chrome", () => {
+  const pic = frame(false, 1500, 1000);
+  const pane = 502, sidebarEnd = 490;
+  pic.fill(0, 0, 90, pic.height, [222, 228, 238]);
+  pic.fill(sidebarEnd, 0, pane - sidebarEnd, pic.height, [225, 229, 237]);
+  pic.fill(90, 0, sidebarEnd - 90, pic.height, [249, 249, 249]);
+  const account = { x0: 24, y0: 57, x1: 66, y1: 99 };
+  pic.fill(24, 57, 42, 42, [119, 75, 146], 20);
+  const navigation = { x0: 22, y0: 133, x1: 68, y1: 179 };
+  pic.fill(22, 133, 46, 46, [249, 249, 249], 22);
+  pic.label("消息", 106, 23);
+  const shortcuts = [];
+  for (const [index, label] of ["依柳", "技术分享", "发布流程", "周报"].entries()) {
+    const x = 114 + 90 * index;
+    pic.fill(x, 72, 47, 47, [114 + 20 * index, 140, 206], 22);
+    shortcuts.push({ avatar: { x0: x, y0: 72, x1: x + 47, y1: 119 }, name: pic.label(label, x - 4, 128) });
+  }
+  const rows = [];
+  for (const [index, y] of [192, 278, 364, 450, 536, 622, 708].entries()) {
+    if (index === 0) pic.fill(103, y - 12, 375, 74, [221, 232, 249], 7);
+    pic.fill(114, y, 48, 48, [123 + 15 * index, 133, 181 - 8 * index], 23);
+    const name = pic.label(["设计读书会", "技术讨论群", "临时项目", "测试通讯录", "周末讨论组", "春日分享会", "内部协作群"][index],
+      179, y + 5, index !== 2);
+    const preview = pic.label("Ada Lin: Please review", 179, y + 33, true, 8);
+    rows.push({ avatar: { x0: 114, y0: y, x1: 162, y1: y + 48 }, name, preview,
+      sender: boxForRange(pic.lines.at(-1), 0, "Ada Lin".length) });
+    rows.at(-1).clock = pic.label("10:25", 421, y + 5, true, 8);
+    if (index === 1) {
+      const clock = pic.lines.pop(), title = pic.lines.at(-2);
+      const offset = title.text.length + 1;
+      title.text += " " + clock.text;
+      title.box = { ...title.box, x1: clock.box.x1 };
+      title.spans.push(...clock.spans.map(span => ({ ...span, start: span.start + offset, end: span.end + offset })));
+    }
+  }
+  pic.avatar(pane + 19, 23, [129, 168, 182]);
+  const title = pic.label("设计读书会", pane + 83, 30);
+  pic.fill(pane + 80, 63, 67, 32, [215, 227, 249], 7);
+  const tabs = pic.label("消息 文件 云 文 档 群 公 告", pane + 88, 71, true, 10);
+  const headerAccount = { x0: 1218, y0: 25, x1: 1242, y1: 49 };
+  pic.fill(1218, 25, 24, 24, [145, 82, 128], 11);
+  const video = { x0: 1277, y0: 27, x1: 1303, y1: 51 };
+  pic.fill(1277, 27, 26, 24, [100, 110, 116], 6);
+  pic.fill(pane + 2, 101, pic.width - pane - 4, 2, [226, 226, 226]);
+
+  const senders = [], bodies = [];
+  for (const [index, y] of [154, 391, 664].entries()) {
+    pic.avatar(pane + 22, y, [178, 136, 188]);
+    pic.fill(pane + 80, y + 36, 235, 54, [231, 231, 233], 9);
+    pic.fill(pane + 82, y + 12, 2, 2, [125, 130, 135]);
+    senders.push(pic.label("Mira Ray | 陈 青", pane + 132, y + 9, index !== 0, 8));
+    bodies.push(pic.label("Please review the draft", pane + 92, y + 53, true, 8));
+  }
+  for (const y of [272, 545]) {
+    pic.avatar(1430, y, [104, 169, 205]);
+    pic.fill(1185, y + 1, 224, 54, [202, 220, 248], 9);
+    bodies.push(pic.label("Thanks for the update", 1200, y + 18, true, 8));
+  }
+
+  drawCardOutline(pic, pane + 81, 900, 887, 69);
+  const input = pic.label("发送给 设计读书会", pane + 97, 922);
+  const target = boxForRange(pic.lines.at(-1), "发送给 ".length, "发送给 设计读书会".length);
+  const result = findRegions(pic, pic.lines, model);
+  assert(result.desktopPane);
+  assert(result.sidebar);
+  assert(covers([result.groupTitle], title));
+  assert(!covers([result.groupTitle], tabs));
+  assert(covers(result.chromeAvatars, account));
+  assert(covers(result.chromeAvatars, headerAccount));
+  assert(!covers(result.chromeAvatars, navigation));
+  assert(!covers(result.chromeAvatars, video));
+  assert(rows.every(row => covers(result.sidebarAvatars, row.avatar)));
+  assert(shortcuts.every(({ avatar, name }) => covers(result.sidebarAvatars, avatar) && covers(result.sidebarNames, name)));
+  assert(rows.every(({ name }, index) => index === 2 || covers(result.sidebarNames, name)));
+  assert(rows.every(({ sender }) => covers(result.sidebarNames, sender)));
+  assert(rows.every(({ preview, clock }) => !covers(result.sidebarNames, preview) && !covers(result.sidebarNames, clock)));
+  assert(senders.every(box => covers(result.associatedNames, box)));
+  assert(bodies.every(box => !covers(result.associatedNames, box)));
+  assert(result.workspaceComposer && covers([result.workspaceComposer], input));
+  assert(covers([result.composerTarget], target));
+  assert(!covers([result.composerTarget], input));
+
+  const sparse = findRegions(pic, pic.lines.filter(({ box }) => box !== tabs && box !== title), model);
+  assert(sparse.workspaceTabs);
+  assert(covers([sparse.header.title], title));
+  assert(!sparse.groupTitle);
+  assert(senders.every(box => covers(sparse.associatedNames, box)));
+});
+
 test("protects the title of a desktop direct chat with one message on each side", () => {
   const pic = frame(false, 1140, 660);
   const left = 302;
