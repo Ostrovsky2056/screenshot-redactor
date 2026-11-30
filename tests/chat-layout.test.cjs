@@ -317,6 +317,446 @@ test("links a quote to a recovered nickname only when the speaker is unambiguous
   assert.equal(ids.has(ambiguous.box), false);
 });
 
+
+for (const dark of [false, true]) {
+  test(`finds messages and conversation-list identities in a ${dark ? "dark" : "light"} desktop window`, () => {
+    const left = 300;
+    const pic = frame(dark, 1140, 510);
+    const divider = dark ? [40, 43, 49] : [237, 237, 237];
+    const incoming = dark ? [51, 56, 63] : [230, 231, 235];
+    const outgoing = dark ? [58, 92, 76] : [153, 233, 175];
+    pic.fill(0, 0, left, pic.height, dark ? [39, 42, 47] : [229, 230, 233]);
+    pic.fill(0, 0, 58, pic.height, dark ? [53, 56, 61] : [208, 209, 212]);
+    pic.fill(left - 1, 0, 1, pic.height, divider);
+    const listNames = [], listAvatars = [];
+    for (const [index, y] of [82, 158, 234, 310].entries()) {
+      pic.avatar(71, y, [154 + 14 * index, 133, 172]);
+      listAvatars.push({ x0: 71, y0: y, x1: 119, y1: y + 48 });
+      listNames.push(pic.label(["Summer", "Jordan", "Rain", "Riley"][index], 129, y + 5));
+      pic.label("Last message", 129, y + 32, true, 8);
+    }
+
+    const title = pic.label("Studio room (4)", left + 27, 21);
+    const call = pic.label("Call", left + 679, 21);
+    pic.fill(left + 1, 63, 838, 2, divider);
+    const name = pic.label("Mira", left + 88, 101);
+    const conversationAvatars = [];
+    for (const y of [100, 352]) {
+      pic.avatar(left + 22, y, [176, 171, 225]);
+      conversationAvatars.push({ x0: left + 22, y0: y, x1: left + 70, y1: y + 48 });
+      pic.fill(left + 82, y + 22, 202, 47, incoming, 8);
+      pic.label("Good morning", left + 101, y + 37);
+    }
+    pic.avatar(left + 767, 220, [195, 144, 198]);
+    pic.fill(left + 519, 220, 232, 49, outgoing, 9);
+    pic.label("Nice to see you", left + 553, 238);
+    pic.fill(left + 750, 282, 3, 36, dark ? [105, 105, 115] : [205, 205, 205]);
+    const quote = pic.label("Mira: hello", left + 605, 290);
+    for (const line of pic.lines) line.confidence = 94;
+
+    const result = findRegions(pic, pic.lines, model);
+    assert(Math.abs(result.desktopPane.x0 - left) <= 3);
+    assert(covers([result.groupTitle], title));
+    assert(!covers([result.groupTitle], call));
+    assert(conversationAvatars.every(box => covers(result.avatars, box)));
+    assert(covers(result.associatedNames, name));
+    assert(listAvatars.every(box => covers(result.sidebarAvatars, box)));
+    assert(listNames.every(box => covers(result.sidebarNames, box)));
+    const [sender] = result.quoteSenders;
+    assert.equal(sender.label, "Mira");
+    assert(!covers([sender.box], quote));
+    const original = result.avatars.find(avatar => covers([avatar], conversationAvatars[0]));
+    assert.notEqual(result.speakerIds.get(original), undefined);
+    assert.equal(result.speakerIds.get(sender.box), result.speakerIds.get(original));
+  });
+}
+
+
+function contactRows(pic, x, light) {
+  const names = [], avatars = [];
+  for (const [index, y] of [97, 173, 249].entries()) {
+    const x0 = x + 18;
+    pic.fill(x0, y, 39, 39, light ? [142 + 12 * index, 147, 157] : [85 + 12 * index, 94, 103], 19);
+    pic.fill(x0 + 13, y + 12, 13, 13, [191, 192, 197], 6);
+    avatars.push({ x0, x1: x0 + 39, y0: y, y1: y + 39 });
+    names.push(pic.label(["Mira Chen", "June West", "Adi Noor"][index], x + 68, y + 14, true, 8));
+  }
+  return { names, avatars };
+}
+
+test("QQ-style desktop chat uses the central pane when a member drawer is open", () => {
+  const pic = frame(false, 1360, 620);
+  const left = 300, right = 1060;
+  pic.fill(0, 0, left, pic.height, [230, 232, 236]);
+  pic.fill(right, 0, pic.width - right, pic.height, [236, 238, 242]);
+  contactRows(pic, 35, true);
+  pic.label("Members", right + 25, 45);
+  const drawerName = pic.label("Activity", right + 146, 470);
+  const members = contactRows(pic, right + 12, true);
+  const title = pic.label("Studio room (8)", left + 25, 32);
+  pic.fill(left + 1, 76, right - left - 2, 2, [224, 226, 230]);
+  pic.avatar(left + 21, 140, [175, 156, 220]);
+  const name = pic.label("Arc", left + 87, 145);
+  pic.fill(left + 82, 166, 180, 48, [228, 232, 238], 9);
+  pic.label("Ready to start", left + 103, 182, true, 8);
+  pic.avatar(right - 66, 228, [100, 157, 199]);
+  pic.fill(right - 285, 230, 203, 48, [151, 202, 236], 9);
+  pic.label("I am here", right - 260, 245);
+  for (const line of pic.lines) line.confidence = 91;
+
+  const result = findRegions(pic, pic.lines, model);
+  assert(Math.abs(result.desktopPane.x0 - left) <= 3);
+  assert(Math.abs(result.desktopPane.x1 - right) <= 3);
+  assert(covers([result.groupTitle], title));
+  assert(covers(result.associatedNames, name));
+  assert(!covers(result.associatedNames, drawerName));
+  assert(members.names.every(box => covers(result.sidebarNames, box)));
+  assert(members.avatars.every(box => covers(result.sidebarAvatars, box)));
+  assert.equal(result.profiles.length, 2);
+  assert(result.profiles.some(profile => profile.side === "right"));
+});
+
+for (const app of ["iMessage", "WhatsApp", "Instagram", "小红书私信", "抖音私信", "快手私信"]) {
+  test(app + "-style desktop messages find a conversation without per-message avatars", () => {
+    const chinese = app.endsWith("私信");
+    const dark = app === "Instagram" || app === "抖音私信";
+    const pic = frame(dark, 1152, 660);
+    const left = 302;
+    const chatBackground = dark ? [25, 28, 34] : [247, 247, 247];
+    const border = dark ? [63, 64, 68] : [227, 227, 227];
+    pic.fill(0, 0, left, pic.height, dark ? [38, 41, 46] : [247, 247, 247]);
+    pic.fill(left - 1, 0, 1, pic.height, border);
+    const list = contactRows(pic, 20, !dark);
+    const heading = app === "iMessage" ? "To: Mira Chen" : chinese ? "周末计划" : "Studio notes";
+    const title = pic.label(heading, app === "iMessage" ? 620 : left + 74, 44, true, 10);
+    if (app !== "iMessage") {
+      pic.fill(left + 24, 33, 34, 34, [131, 132, 142], 17);
+      if (dark) {
+        const line = pic.lines.at(-1);
+        const photo = { x0: left + 24, x1: left + 58, y0: 33, y1: 67 };
+        line.text = "Q " + line.text;
+        line.box = { ...title, x0: photo.x0, y0: photo.y0, y1: photo.y1 };
+        line.spans = [{ start: 0, end: 1, box: photo }, ...line.spans.map(span =>
+          ({ ...span, start: span.start + 2, end: span.end + 2 }))];
+      }
+    }
+    pic.fill(left + 2, 84, pic.width - left - 4, 2, border);
+    const bodyRows = [];
+    const outgoing = dark ? [62, 84, 143] : app === "WhatsApp" ? [202, 230, 186] : [110, 174, 239];
+    const incoming = dark ? [54, 59, 69] : app === "WhatsApp" ? [254, 254, 254] : [228, 228, 230];
+    if (app === "WhatsApp") {
+      pic.fill(left + 1, 86, pic.width - left - 1, 522, [236, 226, 212]);
+      for (let y = 102; y < 596; y += 24) {
+        for (let x = left + 10; x < pic.width - 7; x += 32) pic.fill(x, y, 16, 3, [214, 204, 196], 1);
+      }
+    }
+    for (const [index, y] of [136, 222, 308, 466].entries()) {
+      const right = index % 2 !== 0;
+      const x = right ? 899 : left + 29;
+      const tall = app === "WhatsApp" && index === 2;
+      pic.fill(x, y, 224, tall ? 78 : 44, right ? outgoing : incoming, 12);
+      if (tall) {
+        const accent = pic.label("Mira Chen", x + 12, y + 8, true, 9);
+        pic.fill(accent.x0, accent.y0, accent.x1 - accent.x0, 13, [169, 33, 116]);
+      }
+      bodyRows.push(pic.label(chinese ? "周末一起去公园" : "A note about today", x + 16, y + (tall ? 39 : 16), !right || app === "WhatsApp", 8));
+    }
+    pic.fill(left + 3, 609, pic.width - left - 5, 2, chatBackground);
+    const input = pic.label(app === "iMessage" ? "iMessage" : chinese ? "输 入 消息" : "Type a message", left + 82, 629, true, 9);
+    for (const line of pic.lines) line.confidence = 94;
+
+    const needsReread = app === "抖音私信";
+    if (needsReread) pic.lines.find(line => line.text.endsWith(heading)).confidence = 43.0;
+    const result = findRegions(pic, pic.lines, model);
+    assert(result.desktopPane, app + " conversation was not detected");
+    const name = result.groupTitle || result.header?.title;
+    assert(name && name.x1 >= title.x1 - 2);
+    if (needsReread) {
+      assert.equal(result.header.confirmed, false);
+      assert(!result.groupTitle);
+    }
+    if (app === "iMessage") assert(name.x0 > title.x0 + 14);
+    else assert(result.header?.portrait);
+    assert(list.names.every(box => covers(result.sidebarNames, box)));
+    assert(list.avatars.every(box => covers(result.sidebarAvatars, box)));
+    assert(bodyRows.every(box => covers(result.messages, box)));
+    assert(!covers(result.associatedNames, input));
+    assert(bodyRows.every(box => !covers(result.associatedNames, box)));
+    if (app === "WhatsApp") {
+      const accented = pic.lines.find(line => line.text === "Mira Chen" && line.box.y0 > 300);
+      assert(covers(result.associatedNames, accented.box));
+    }
+  });
+}
+
+
+test("protects the title of a desktop direct chat with one message on each side", () => {
+  const pic = frame(false, 1140, 660);
+  const left = 302;
+  pic.fill(left - 1, 0, 1, pic.height, [227, 227, 227]);
+  const contacts = contactRows(pic, 20, true);
+  pic.label("To: Mira Chen", 620, 44, true, 10);
+  const name = boxForRange(pic.lines.at(-1), "To: ".length, "To: Mira Chen".length);
+  pic.fill(left + 2, 84, pic.width - left - 4, 2, [227, 227, 227]);
+  const messages = [];
+  for (const [side, x, y, color] of [
+    ["left", left + 29, 136, [228, 228, 230]],
+    ["right", 887, 222, [110, 174, 239]],
+  ]) {
+    pic.fill(x, y, 224, 44, color, 12);
+    messages.push(pic.label("A note about today", x + 16, y + 16, side === "left", 8));
+  }
+  const input = pic.label("iMessage", left + 82, 629, true, 9);
+
+  const result = findRegions(pic, pic.lines, model);
+  assert(result.desktopPane);
+  assert(covers([result.groupTitle], name));
+  assert.equal(result.groupTitle.x0, name.x0);
+  assert(contacts.names.every(box => covers(result.sidebarNames, box)));
+  assert(messages.every(box => covers(result.messages, box)));
+  assert(!covers(result.associatedNames, input));
+
+  const withoutInput = findRegions(pic, pic.lines.filter(line => line.text !== "iMessage"), model);
+  assert(!withoutInput.desktopPane);
+});
+
+test("links the name in an embedded desktop quote to a visible speaker", () => {
+  const pic = frame(false, 1140, 610);
+  const left = 290;
+  pic.fill(0, 0, left, pic.height, [230, 232, 236]);
+  contactRows(pic, 30, true);
+  pic.label("Example room (4)", left + 26, 31);
+  pic.fill(left + 2, 73, pic.width - left - 4, 2, [226, 226, 226]);
+  pic.avatar(left + 22, 110, [169, 179, 221]);
+  const original = pic.label("Mira", left + 87, 113);
+  pic.fill(left + 83, 137, 204, 47, [229, 231, 237], 9);
+  pic.label("First message", left + 102, 154);
+  pic.avatar(1069, 231, [145, 186, 196]);
+  pic.fill(789, 232, 260, 112, [202, 236, 195], 10);
+  pic.fill(798, 243, 3, 57, [83, 105, 196], 1);
+  const quoted = pic.label("Mira", 813, 251, true, 8);
+  const excerpt = pic.label("First message", 813, 275, true, 8);
+  const body = pic.label("I can help", 810, 317, true, 9);
+  for (const line of pic.lines) line.confidence = 94;
+  const result = findRegions(pic, pic.lines, model);
+
+  assert(result.desktopPane);
+  assert(covers(result.associatedNames, original));
+  const sender = result.quoteSenders.find(({ label, box }) => label === "Mira" && covers([box], quoted));
+  assert(sender);
+  assert(!covers(result.associatedNames, excerpt));
+  assert(!covers(result.associatedNames, body));
+  const speaker = result.profiles.find(({ name }) => name?.label === "Mira");
+  assert.notEqual(result.speakerIds.get(speaker.avatar), undefined);
+  assert.equal(result.speakerIds.get(sender.box), result.speakerIds.get(speaker.avatar));
+});
+
+test("keeps desktop senders with distinct inline names and identical avatars separate in quotes", () => {
+  const pic = frame(false, 1140, 720);
+  const left = 290;
+  pic.fill(0, 0, left, pic.height, [230, 232, 236]);
+  pic.label("Example room (4)", left + 26, 31);
+  pic.fill(left + 2, 73, pic.width - left - 4, 2, [226, 226, 226]);
+
+  const incoming = [108, 237, 341];
+  const names = ["Mira", "Nora", "Nora"];
+  for (const [index, y] of incoming.entries()) {
+    pic.avatar(left + 22, y, [169, 179, 221]);
+    const x = left + 83;
+    pic.fill(x, y + 1, 224, 71, [229, 231, 237], 9);
+    const name = pic.label(names[index], x + 10, y + 8, true, 8);
+    pic.fill(name.x0, name.y0, name.x1 - name.x0, 13, [150, 37, 117]);
+    pic.label("First message", x + 13, y + 37, true, 9);
+  }
+  for (const [index, y] of [443, 580].entries()) {
+    pic.avatar(1069, y, [145, 186, 196]);
+    pic.fill(789, y + 1, 260, 112, [202, 236, 195], 10);
+    pic.fill(798, y + 12, 3, 57, [83, 105, 196], 1);
+    pic.label(names[index], 813, y + 20, true, 8);
+    pic.label("First message", 813, y + 44, true, 8);
+    pic.label("I can help", 810, y + 86, true, 9);
+  }
+
+  const result = findRegions(pic, pic.lines, model);
+  assert(result.desktopPane);
+  const ids = incoming.map(y => {
+    const box = { x0: left + 22, x1: left + 70, y0: y, y1: y + 48 };
+    const avatar = result.avatars.find(boxFound => covers([boxFound], box));
+    assert(avatar);
+    assert(result.speakerIds.has(avatar));
+    return result.speakerIds.get(avatar);
+  });
+  assert.notEqual(ids[0], ids[1]);
+  assert.equal(ids[1], ids[2]);
+  for (const [index, label] of names.slice(0, 2).entries()) {
+    const profile = result.profiles.find(({ name }) => name?.label === label);
+    const quote = result.quoteSenders.find(sender => sender.label === label);
+    assert(profile);
+    assert(quote);
+    assert.equal(result.speakerIds.get(profile.name.box), ids[index]);
+    assert.equal(result.speakerIds.get(quote.box), ids[index]);
+  }
+});
+
+for (const app of ["小红书", "抖音", "快手", "Instagram"]) {
+  test(app + " desktop comment fixture masks authors and preserves ordinary comment text", () => {
+    const dark = app === "抖音";
+    const inline = app === "Instagram";
+    const pic = frame(dark, 1250, 690);
+    const start = 744;
+    const rule = dark ? [76, 80, 88] : [225, 225, 225];
+    pic.fill(start - 1, 0, 1, pic.height, rule);
+    pic.fill(19, 102, 680, 465, dark ? [53, 56, 60] : [223, 226, 229], 8);
+    pic.avatar(78, 620, [118, 136, 202]);
+    const outside = pic.label("Video layout", 138, 638);
+    if (app !== "快手") pic.label(inline ? "4 comments" : "全部 4 条评论", start + 19, 110, true, 10);
+    const names = [], messages = [], avatars = [];
+    function comment(y, inset, handle, content) {
+      const size = inset ? 28 : 40;
+      const x = start + 25 + inset;
+      pic.fill(x, y, size, size, [130 + inset, 111, 149], Math.floor(size / 2));
+      pic.fill(x + 8, y + 8, 12, 12, [216, 182, 143], 6);
+      avatars.push({ x0: x, x1: x + size, y0: y, y1: y + size });
+      if (inline) {
+        const text = handle + " " + content;
+        pic.label(text, x + size + 9, y + 6, true, 8);
+        const line = pic.lines.at(-1);
+        names.push(boxForRange(line, 0, handle.length));
+        messages.push(boxForRange(line, handle.length + 1, text.length));
+        pic.label("2d Reply", x + size + 9, y + 30, true, 7);
+      } else {
+        names.push(pic.label(handle, x + size + 9, y + 4, true, 8));
+        messages.push(pic.label(content, x + size + 9, y + 23, true, 9));
+        pic.label("3 天前 回复", x + size + 9, y + 46, true, 7);
+      }
+    }
+    comment(160, 0, inline ? "luna.west" : "小松", inline ? "Great timing" : "这段拍得不错");
+    comment(250, 45, inline ? "ada.writes" : "夏空", inline ? "Reply to luna.west: Thanks" : "回复 小松：谢谢你");
+    comment(346, 0, inline ? "archer7" : "青禾", inline ? "I like the color" : "喜欢这个颜色");
+    comment(481, 0, inline ? "mango__93" : "青山", inline ? "Nice idea" : "我也试试");
+    pic.label(inline ? "Add a comment" : "写下你的评论", start + 68, 644, true, 8);
+    for (const line of pic.lines) line.confidence = 93;
+
+    const result = findRegions(pic, pic.lines, model);
+    assert(result.desktopPane && result.desktopPane.x0 >= start - 3);
+    assert(avatars.every(box => covers(result.avatars, box)));
+    assert(names.every(box => covers(result.associatedNames, box)));
+    assert(!covers(result.associatedNames, outside));
+    assert(!covers(result.associatedNames, messages[0]));
+    assert(!covers(result.associatedNames, messages[2]));
+    const sender = result.quoteSenders.find(({ label }) => label === (inline ? "luna.west" : "小松"));
+    assert(sender);
+    const first = result.avatars.find(box => covers([box], avatars[0]));
+    assert.notEqual(result.speakerIds.get(first), undefined);
+    assert.equal(result.speakerIds.get(sender.box), result.speakerIds.get(first));
+  });
+}
+
+function commentPanel({ narrow = false, missingAuthor = false, handle = "mira.notes" } = {}) {
+  const pic = frame(false, narrow ? 560 : 1200, 720);
+  const start = narrow ? 0 : 650;
+  if (!narrow) {
+    pic.fill(start - 1, 0, 1, pic.height, [225, 225, 225]);
+    pic.fill(19, 105, 585, 450, [223, 226, 229], 8);
+  }
+  pic.label("4 comments", start + 22, 100, true, 8);
+  const avatars = [], names = [], messages = [];
+  const handles = [handle, "amber.west", "nora_15", "rain.gray"];
+  for (const [index, y] of [150, 267, 389, 510].entries()) {
+    const x = start + 23;
+    pic.avatar(x, y, [155 + 12 * index, 133, 197]);
+    avatars.push({ x0: x, x1: x + 48, y0: y, y1: y + 48 });
+    const author = handles[index];
+    if (missingAuthor && index === 0) {
+      names.push(pic.label(author, x + 60, y + 4, false, 8));
+      messages.push(pic.label("Nice afternoon", x + 60, y + 22, true, 8));
+      messages.push(pic.label("for a picnic", x + 60, y + 42, true, 8));
+      pic.label("2d Reply", x + 60, y + 63, true, 8);
+    } else {
+      const prefix = index === 1 ? "Reply to mira.notes: " : "";
+      const text = author + " " + prefix + "Nice afternoon";
+      pic.label(text, x + 60, y + 4, true, 8);
+      const line = pic.lines.at(-1);
+      names.push(boxForRange(line, 0, author.length));
+      messages.push(boxForRange(line, author.length + 1 + prefix.length, text.length));
+      pic.label("2d Reply", x + 60, y + 36, true, 8);
+    }
+  }
+  pic.label("Add a comment", start + 75, 674, true, 8);
+  return { pic, avatars, names, messages };
+}
+
+test("recovers a missed comment author above the first OCR line without masking the wrapped body", () => {
+  const { pic, avatars, names, messages } = commentPanel({ missingAuthor: true });
+  const result = findRegions(pic, pic.lines, model);
+  assert(result.commentPane);
+  assert(covers(result.avatars, avatars[0]));
+  assert(names.every(box => covers(result.associatedNames, box)));
+  assert(messages.every(box => !covers(result.associatedNames, box)));
+
+  const original = result.profiles.find(({ name }) => covers([name.box], names[0]));
+  const reply = result.quoteSenders.find(({ label }) => label === "mira.notes");
+  assert(original);
+  assert.equal(original.name.label, "");
+  assert(original.name.box.y1 <= messages[0].y0);
+  assert(covers([original.bubble], messages[0]));
+  assert(reply);
+  assert(!result.speakerIds.has(reply.box));
+  const authorReread = new Map([[original.name.box, "mira.notes"]]);
+  matchQuoteSpeakers(result.profiles, result.quoteSenders, result.speakerIds, authorReread);
+  assert.notEqual(result.speakerIds.get(original.avatar), undefined);
+  assert.equal(result.speakerIds.get(reply.box), result.speakerIds.get(original.avatar));
+});
+
+test("protects the authors and links the reply in a narrow crop of a desktop comment pane", () => {
+  const { pic, avatars, names, messages } = commentPanel({ narrow: true });
+  const result = findRegions(pic, pic.lines, model);
+  assert.deepEqual(result.commentPane, { x0: 0, x1: pic.width });
+  assert(avatars.every(box => covers(result.avatars, box)));
+  assert(names.every(box => covers(result.associatedNames, box)));
+  assert(messages.every(box => !covers(result.associatedNames, box)));
+  const reply = result.quoteSenders.find(({ label }) => label === "mira.notes");
+  const original = result.profiles.find(({ name }) => name.label === "mira.notes");
+  assert(reply);
+  assert(original);
+  assert.notEqual(result.speakerIds.get(original.avatar), undefined);
+  assert.equal(result.speakerIds.get(reply.box), result.speakerIds.get(original.avatar));
+
+  const withoutActions = findRegions(pic, pic.lines.filter(line => line.text !== "2d Reply"), model);
+  assert(!withoutActions.commentPane);
+});
+
+test("protects an uppercase inline comment author and links a lowercase reply", () => {
+  const { pic, avatars, names, messages } = commentPanel({ handle: "Mira.Notes" });
+  const result = findRegions(pic, pic.lines, model);
+  assert(result.commentPane);
+  assert(covers(result.avatars, avatars[0]));
+  assert(covers(result.associatedNames, names[0]));
+  assert(!covers(result.associatedNames, messages[0]));
+  const original = result.profiles.find(({ name }) => name.label === "Mira.Notes");
+  const reply = result.quoteSenders.find(({ label }) => label === "mira.notes");
+  assert(original);
+  assert(reply);
+  assert.notEqual(result.speakerIds.get(original.avatar), undefined);
+  assert.equal(result.speakerIds.get(reply.box), result.speakerIds.get(original.avatar));
+});
+
+test("desktop cards and navigation cannot confirm an avatar-free conversation", () => {
+  const pic = frame(false, 1200, 680);
+  pic.fill(0, 0, 300, pic.height, [229, 232, 235]);
+  pic.fill(301, 92, 897, 2, [227, 227, 227]);
+  pic.label("Settings", 330, 30);
+  for (const [index, y] of [138, 239, 340, 449].entries()) {
+    const x = index % 2 ? 947 : 331;
+    pic.fill(x, y, 210, 45, [228, 228, 235], 10);
+    pic.label("Preference", x + 19, y + 15, true, 8);
+  }
+  const result = findRegions(pic, pic.lines, model);
+  assert(!result.desktopPane);
+  assert(!result.groupTitle);
+  assert.deepEqual(result.associatedNames, []);
+});
+
 test("covers a group title and the visible part of a repeated avatar at the pane edge", () => {
   const pic = frame();
   const portrait = [176, 197, 231];

@@ -53,14 +53,15 @@
     return dominant.slice(1).map(channel => channel / dominant[0]);
   }
 
-  function components(pixels, tone, startY = 0, endY = pixels.height, contrast = 14, chroma = 0) {
-    const step = Math.max(1, Math.ceil(Math.max(pixels.width, pixels.height) / 840));
-    const cols = Math.ceil(pixels.width / step);
+  function components(pixels, tone, startY = 0, endY = pixels.height, contrast = 14, chroma = 0,
+    pane = { x0: 0, x1: pixels.width }) {
+    const step = Math.max(1, Math.ceil(Math.max(width(pane), pixels.height) / 840));
+    const cols = Math.ceil(width(pane) / step);
     const rows = Math.ceil((endY - startY) / step);
     const occupied = new Uint8Array(cols * rows);
     const pending = new Int32Array(occupied.length);
     for (let i = 0; i < occupied.length; i++) {
-      const x = (i % cols) * step;
+      const x = pane.x0 + (i % cols) * step;
       const y = startY + Math.floor(i / cols) * step;
       const index = pixelIndex(pixels, x, y);
       const { data } = pixels;
@@ -97,8 +98,8 @@
       if (queued < 4) continue;
       const fill = queued / ((right - left + 1) * (bottom - top + 1));
       shapes.push({
-        x0: left * step,
-        x1: Math.min(pixels.width, (right + 1) * step),
+        x0: pane.x0 + left * step,
+        x1: Math.min(pane.x1, pane.x0 + (right + 1) * step),
         y0: startY + top * step,
         y1: Math.min(endY, startY + (bottom + 1) * step),
         fill,
@@ -151,10 +152,10 @@
     return last - first >= height(box) * .40 ? { ...box, y0: first, y1: last } : box;
   }
 
-  function pairInputs(avatar, bubble, side, imageWidth) {
+  function pairInputs(avatar, bubble, side, imageWidth, imageLeft = 0) {
     const size = length(avatar);
     const gap = side === "left" ? bubble.x0 - avatar.x1 : avatar.x0 - bubble.x1;
-    const outer = side === "left" ? avatar.x0 : imageWidth - avatar.x1;
+    const outer = side === "left" ? avatar.x0 - imageLeft : imageLeft + imageWidth - avatar.x1;
     return [
       Math.abs(gap / size - .28),
       Math.abs((bubble.y0 - avatar.y0) / size - .26),
@@ -177,9 +178,9 @@
     });
   }
 
-  function profilePairs(pixels, tone, shapes, lines, model, likelyAvatars, minimum) {
+  function profilePairs(pixels, tone, shapes, lines, model, likelyAvatars, minimum, pane) {
     const likelyBubbles = shapes.filter(box => width(box) >= minimum && height(box) >= minimum * .66 &&
-      width(box) <= pixels.width * .9 && height(box) <= pixels.height * .36 && box.fill >= .58);
+      width(box) <= width(pane) * .9 && height(box) <= pixels.height * .36 && box.fill >= .58);
     const surfaces = new Map();
     for (const box of new Set([...likelyAvatars, ...likelyBubbles])) {
       surfaces.set(box, surface(pixels, box, tone));
@@ -189,19 +190,19 @@
       const { flatness, color } = surfaces.get(box);
       if (flatness <= .52) continue;
       const body = bubbleBody(pixels, box, color);
-      bubbles.push({ ...body, flatness, hasText: lines.some(line => overlap(body, line.box) > .65) });
+      bubbles.push({ ...body, color, flatness, hasText: lines.some(line => overlap(body, line.box) > .65) });
     }
     const pairs = [];
     for (const box of likelyAvatars) {
       const avatar = { ...box, flatness: surfaces.get(box).flatness };
       const size = length(avatar);
-      const side = (avatar.x0 + avatar.x1) / 2 < pixels.width / 2 ? "left" : "right";
+      const side = (avatar.x0 + avatar.x1) / 2 < (pane.x0 + pane.x1) / 2 ? "left" : "right";
       for (const bubble of bubbles) {
         const gap = side === "left" ? bubble.x0 - avatar.x1 : avatar.x0 - bubble.x1;
         const drop = bubble.y0 - avatar.y0;
         if (gap < size * .04 || gap > size * 1.1 || drop < size * -.42 || drop > size * 1.25) continue;
         if (height(bubble) < size * .35 || width(bubble) < size * .36) continue;
-        const confidence = model.score(pairInputs(avatar, bubble, side, pixels.width));
+        const confidence = model.score(pairInputs(avatar, bubble, side, width(pane), pane.x0));
         if (confidence >= model.threshold) pairs.push({ avatar, bubble, side, size, confidence });
       }
     }
@@ -212,7 +213,7 @@
         overlap(pair.bubble, existing.bubble) > .65 || overlap(pair.avatar, existing.bubble) > .55 ||
         overlap(pair.bubble, existing.avatar) > .55)) selected.push(pair);
     }
-    return selected;
+    return { pairs: selected, bubbles };
   }
 
   function inside(box, x, y) {
@@ -375,12 +376,13 @@
     return foreground > 0 && common >= .43 * foreground;
   }
 
-  function stickerRegions(pixels, { artwork, tone, header, groupTitle, messages }, avatars) {
+  function stickerRegions(pixels, { artwork, tone, header, groupTitle, messages, desktopPane }, avatars) {
     if (!artwork?.length || !avatars.length) return [];
-    const pane = header?.pane || { x0: 0, x1: pixels.width };
+    const pane = desktopPane || header?.pane || { x0: 0, x1: pixels.width };
     const top = header?.bodyTop ?? groupTitle?.y1 ?? 0;
     const center = (pane.x0 + pane.x1) / 2;
-    const anchors = avatars.filter(box => box !== header?.portrait && !box.clipped && box.y0 >= top - 2)
+    const anchors = avatars.filter(box => box !== header?.portrait && !box.clipped && box.y0 >= top - 2 &&
+      (!desktopPane || box.x0 >= pane.x0))
       .map(box => ({ box, size: length(box), left: (box.x0 + box.x1) / 2 < center }))
       .filter(({ box, size, left }) => {
         const margin = left ? box.x0 - pane.x0 : pane.x1 - box.x1;
@@ -410,15 +412,15 @@
     });
   }
 
-  function cardCandidates(pixels, tone, shapes, minimum) {
+  function cardCandidates(pixels, tone, shapes, minimum, pane) {
     // Thumbnails can be textured, and a card may have only a thin edge against the chat background.
     return shapes.filter(box => width(box) >= minimum && height(box) >= minimum &&
-      width(box) <= pixels.width * .85 && height(box) <= pixels.height * .8 &&
-      box.x0 > 0 && box.y0 > 0 && box.x1 < pixels.width && box.y1 < pixels.height &&
+      width(box) <= width(pane) * .85 && height(box) <= pixels.height * .8 &&
+      box.x0 > pane.x0 && box.y0 > 0 && box.x1 < pane.x1 && box.y1 < pixels.height &&
       (box.fill >= .6 || hasCardOutline(pixels, tone, box)));
   }
 
-  function mediaProfiles(pixels, tone, lines, cards, avatars, textProfiles) {
+  function mediaProfiles(pixels, tone, lines, cards, avatars, textProfiles, pane) {
     const occupied = textProfiles.flatMap(({ avatar, bubble }) => [avatar, bubble]);
     const isOccupied = box => occupied.some(other => overlap(other, box) > .55);
     const profiles = [];
@@ -426,11 +428,11 @@
       if (avatar.clipped || isOccupied(avatar)) continue;
       const size = length(avatar);
       const center = (avatar.x0 + avatar.x1) / 2;
-      const side = center < pixels.width / 2 ? "left" : "right";
-      const margin = side === "left" ? avatar.x0 : pixels.width - avatar.x1;
+      const side = center < (pane.x0 + pane.x1) / 2 ? "left" : "right";
+      const margin = side === "left" ? avatar.x0 - pane.x0 : pane.x1 - avatar.x1;
       const inChatLane = textProfiles.some(profile => profile.side === side &&
         Math.abs((profile.avatar.x0 + profile.avatar.x1) / 2 - center) <= .42 * size);
-      if (!inChatLane && margin > Math.min(.16 * pixels.width, 2 * size)) continue;
+      if (!inChatLane && margin > Math.min(.16 * width(pane), 2 * size)) continue;
 
       let nearest = null;
       let nearestDistance = Infinity;
@@ -522,13 +524,16 @@
     return bounds([title, count]);
   }
 
-  function headerDivider(pixels, before) {
-    const { data, width, height } = pixels;
+  function headerDivider(pixels, before, pane, last = false) {
+    const { data, height } = pixels;
+    const paneWidth = width(pane);
     const reach = Math.max(3, Math.round(.004 * height));
-    const step = Math.ceil(.86 * width / 48);
-    for (let y = Math.max(12, Math.round(.016 * height)); y < before && y + reach < height; y++) {
+    const step = Math.ceil(.86 * paneWidth / 48);
+    const start = Math.max(12, Math.round(.016 * height));
+    let divider = null;
+    for (let y = start; y < before && y + reach < height; y++) {
       let probes = 0, edge = 0, rail = 0;
-      for (let x = Math.ceil(.07 * width); x < .93 * width; x += step) {
+      for (let x = pane.x0 + Math.ceil(.07 * paneWidth); x < pane.x0 + .93 * paneWidth; x += step) {
         const at = pixelIndex(pixels, x, y);
         const above = pixelIndex(pixels, x, y - reach);
         const below = pixelIndex(pixels, x, y + reach);
@@ -537,45 +542,49 @@
         edge++;
         if (distance(data, at, [data[below], data[below + 1], data[below + 2]]) >= 14) rail++;
       }
-      if (edge >= .8 * probes && rail >= .35 * probes) return y;
+      if (edge < .8 * probes || rail < .35 * probes) continue;
+      if (!last) return y;
+      divider = y;
     }
-    return null;
+    return divider;
   }
 
-  function titleCropAboveDivider(pixels, candidates, divider) {
-    const start = candidates.filter(({ box, text }) => box.x0 < .17 * pixels.width &&
+  function titleCropAboveDivider(pixels, candidates, divider, pane) {
+    const paneWidth = width(pane);
+    const start = candidates.filter(({ box, text }) => box.x0 < pane.x0 + .17 * paneWidth &&
       box.y0 > .15 * divider && box.y1 < divider && /\p{L}/u.test(text))
       .sort((a, b) => a.box.x0 - b.box.x0)[0]?.box;
     const size = start ? height(start) : .36 * divider;
     const padding = Math.ceil(.35 * size);
     const row = {
-      x0: Math.max(Math.ceil(.015 * pixels.width), (start?.x0 ?? 0) - 1.5 * size),
-      x1: Math.floor(.86 * pixels.width),
+      x0: Math.max(pane.x0 + Math.ceil(.015 * paneWidth), (start?.x0 ?? pane.x0) - 1.5 * size),
+      x1: pane.x0 + Math.floor(.86 * paneWidth),
       y0: Math.max(0, (start?.y0 ?? .23 * divider) - padding),
       y1: Math.min(divider, (start?.y1 ?? .77 * divider) + padding),
     };
-    const at = pixelIndex(pixels, .63 * pixels.width, Math.max(0, row.y0 - 2));
+    const at = pixelIndex(pixels, pane.x0 + .63 * paneWidth, Math.max(0, row.y0 - 2));
     const tone = pixels.data.subarray(at, at + 3);
     const columns = inkColumns(pixels, tone, row);
     const first = columns[0];
-    if (!first || first.x0 > .22 * pixels.width) return null;
+    if (!first || first.x0 > pane.x0 + .22 * paneWidth) return null;
     let last = first;
     for (const column of columns.slice(1)) {
       if (column.x0 - last.x1 > Math.max(6, 1.6 * size)) break;
       last = column;
     }
     if (last.x1 - first.x0 < size) return null;
-    return { ...row, x0: Math.max(0, first.x0 - padding), x1: Math.min(row.x1, last.x1 + padding) };
+    return { ...row, x0: Math.max(pane.x0, first.x0 - padding), x1: Math.min(row.x1, last.x1 + padding),
+      allowUnnumbered: pane.x0 > 0 || pixels.width > 1.12 * pixels.height };
   }
 
-  function chatHeader(lines, pairs, pixels, divider) {
+  function chatHeader(lines, pairs, pixels, divider, pane) {
     const empty = { groupTitle: null, titleCrop: null };
     if (pairs.length < 2) return empty;
     // A pair of title glyphs can resemble a small avatar and bubble.
     const chatBelow = divider && pairs.filter(({ avatar, bubble }) => avatar.y0 >= divider && bubble.y0 >= divider).length >= 2;
     const limit = chatBelow ? divider : Math.min(...pairs.map(({ bubble }) => bubble.y0));
-    const candidates = lines.filter(({ box }) => box.y0 < .15 * pixels.height &&
-      box.y1 < limit && height(box) >= 8);
+    const candidates = lines.filter(({ box }) => box.x0 >= pane.x0 && box.x1 <= pane.x1 &&
+      box.y0 < .15 * pixels.height && box.y1 < limit && height(box) >= 8);
     for (const line of candidates) {
       const { box, text, confidence } = line;
       // Sparse OCR sometimes puts the count on its own line and drops its opening parenthesis.
@@ -583,7 +592,7 @@
       const row = candidates.filter(({ box: part }) => part.x0 <= box.x0 &&
         part.x1 <= box.x1 && Math.abs(centerY(part) - centerY(box)) <= .4 * Math.max(height(part), height(box)) &&
         Math.min(part.y1, box.y1) - Math.max(part.y0, box.y0) >= .5 * Math.min(height(part), height(box)));
-      const start = row.filter(part => part.box.x0 < .17 * pixels.width &&
+      const start = row.filter(part => part.box.x0 < pane.x0 + .17 * width(pane) &&
         !(part.confidence < 25) && /\p{L}/u.test(part.text)).sort((a, b) => a.box.x0 - b.box.x0)[0];
       if (!start) continue;
 
@@ -591,8 +600,8 @@
       const area = bounds([start.box, box]);
       const padding = Math.ceil(.32 * Math.max(height(start.box), height(box)));
       if (!title || start.box.x0 < title.x0) {
-        const titleCrop = { x0: Math.max(0, area.x0 - padding), y0: Math.max(0, area.y0 - padding),
-          x1: Math.min(pixels.width, area.x1 + padding), y1: Math.min(limit, area.y1 + padding) };
+        const titleCrop = { x0: Math.max(pane.x0, area.x0 - padding), y0: Math.max(0, area.y0 - padding),
+          x1: Math.min(pane.x1, area.x1 + padding), y1: Math.min(limit, area.y1 + padding) };
         // Cover the adjacent prefix even when the focused read is unavailable.
         const groupTitle = title && start.box.x1 <= title.x0 && title.x0 - start.box.x1 < height(title)
           ? bounds([start.box, title]) : title;
@@ -601,7 +610,7 @@
       return { groupTitle: title, titleCrop: null };
     }
     // A toolbar divider and chat rows below it allow a focused read even when sparse OCR misses the count.
-    return chatBelow ? { groupTitle: null, titleCrop: titleCropAboveDivider(pixels, candidates, divider) } : empty;
+    return chatBelow ? { groupTitle: null, titleCrop: titleCropAboveDivider(pixels, candidates, divider, pane) } : empty;
   }
 
   function colorShare(pixels, box) {
@@ -794,12 +803,12 @@
     return header && { ...header, tone };
   }
 
-  function portraitShapes(pixels, tone, top, minimum, maximum) {
+  function portraitShapes(pixels, tone, top, minimum, maximum, pane, requireColor = true) {
     const start = Math.max(0, Math.floor(top));
-    const sharp = components(pixels, tone, start, pixels.height, 48);
-    const colors = components(pixels, tone, start, pixels.height, 32, 24);
+    const sharp = components(pixels, tone, start, pixels.height, 48, 0, pane);
+    const colors = components(pixels, tone, start, pixels.height, 32, 24, pane);
     const portraits = avatarCandidates([...sharp, ...colors], minimum, maximum)
-      .filter(box => colorShare(pixels, box) >= .18)
+      .filter(box => !requireColor || colorShare(pixels, box) >= .18)
       .sort((a, b) => {
         const square = box => Math.min(width(box), height(box)) / Math.max(width(box), height(box));
         return square(b) - square(a) || length(b) - length(a);
@@ -826,18 +835,18 @@
     });
   }
 
-  function listName(lines, avatar, end, below = false) {
+  function listName(lines, avatar, end, below = false, desktop = false) {
     const size = length(avatar);
     const area = below ? { x0: avatar.x0 - .12 * size, x1: avatar.x1 + .12 * size,
       y0: avatar.y1 + .04 * size, y1: avatar.y1 + .50 * size } :
       { x0: avatar.x1 + .06 * size, x1: Math.min(avatar.x1 + 4 * size, end),
-        y0: avatar.y0 - .06 * size, y1: avatar.y0 + .51 * size };
+        y0: avatar.y0 - .06 * size, y1: avatar.y0 + (desktop ? .69 : .51) * size };
     const choices = [];
     for (const line of lines) {
       const spans = spanBoxes(line, area);
       if (!spans.length) continue;
       const label = line.text.slice(spans[0].start, spans.at(-1).end);
-      if (!/\p{L}/u.test(label) || /[:：[\]]/.test(label) || label.length > 38) continue;
+      if (!/\p{L}/u.test(label) || /[:：[\]]/.test(label) || label.length > 38 || (desktop && !desktopLabel(label))) continue;
       const box = bounds(spans.map(span => span.box));
       if (box.x0 < area.x0 - .15 * size || !below && box.x0 - avatar.x1 > .70 * size ||
           height(box) < .12 * size || height(box) > .64 * size) continue;
@@ -846,18 +855,15 @@
     return choices.sort((a, b) => a.box.y0 - b.box.y0)[0] || null;
   }
 
-  function sidebarPortraits(pixels, lines, shapes, header) {
-    if (header.kind !== "split") return { entries: [], bounds: null };
-    const end = header.pane.x0;
-    const size = width(header.portrait);
-    const sidebar = shapes.filter(box => box.x1 <= end && width(box) >= size && width(box) <= 2.3 * size);
-    const named = sidebar.map(avatar => ({ avatar, name: listName(lines, avatar, end) })).filter(({ name }) => name);
+  function sidebarPortraits(pixels, lines, shapes, end, minimum, maximum, desktop = false) {
+    const sidebar = shapes.filter(box => box.x1 <= end && width(box) >= minimum && width(box) <= maximum);
+    const named = sidebar.map(avatar => ({ avatar, name: listName(lines, avatar, end, false, desktop) })).filter(({ name }) => name);
     let lane = [];
     for (const row of named) {
       const aligned = named.filter(other => other === row || closeLane(other.avatar, row.avatar));
       if (aligned.length > lane.length) lane = aligned;
     }
-    if (lane.length < 3) return { entries: [], bounds: null };
+    if (lane.length < (desktop ? 2 : 3)) return { entries: [], bounds: null };
     lane.sort((a, b) => a.avatar.y0 - b.avatar.y0);
     const first = lane[0].avatar;
     const rowSize = Math.round(length(first));
@@ -869,7 +875,7 @@
       for (let y = first.y0 + pitch; y + .34 * rowSize < pixels.height; y += pitch) {
         const avatar = { x0: first.x0, x1: first.x1, y0: y, y1: Math.min(pixels.height, y + rowSize) };
         if (lane.some(row => overlap(avatar, row.avatar) > .55) || colorShare(pixels, avatar) < .16) continue;
-        const name = listName(lines, avatar, end);
+        const name = listName(lines, avatar, end, false, desktop);
         const clipped = height(avatar) < rowSize;
         if (name || clipped) lane.push({ avatar: { ...avatar, clipped }, name });
       }
@@ -890,7 +896,9 @@
     const minimum = Math.max(10, .40 * size);
     const maximum = header.kind === "split" ? 2.3 * size : 1.42 * size;
     const shapes = portraitShapes(pixels, tone, header.bodyTop, minimum, maximum);
-    const sidebar = sidebarPortraits(pixels, lines, shapes, header);
+    const sidebar = header.kind === "split"
+      ? sidebarPortraits(pixels, lines, shapes, pane.x0, width(header.portrait), 2.3 * width(header.portrait))
+      : { entries: [], bounds: null };
     const candidates = shapes.filter(box => {
       const edge = Math.min(box.x0 - pane.x0, pane.x1 - box.x1);
       return edge >= -2 && edge <= Math.min(paneWidth * .14, .95 * width(box)) &&
@@ -1102,13 +1110,14 @@
     return false;
   }
 
-  function repeatedAvatars(pixels, tone, shapes, colorCrops, profiles, lines, groupTitle, speakerIds, divider) {
+  function repeatedAvatars(pixels, tone, shapes, colorCrops, profiles, lines, groupTitle, speakerIds, divider, pane) {
     const recovered = [];
     const below = divider === null ? [] : profiles.filter(({ avatar, bubble }) => avatar.y0 >= divider && bubble.y0 >= divider);
     // A divider can connect the topmost portrait to a much larger component.
     const start = (divider ?? 0) + 2;
     const edgeShapes = below.length >= 2
-      ? components(pixels, tone, start, Math.min(pixels.height, start + Math.ceil(1.4 * Math.max(...below.map(({ avatar }) => height(avatar))))))
+      ? components(pixels, tone, start, Math.min(pixels.height, start + Math.ceil(1.4 * Math.max(...below.map(({ avatar }) => height(avatar))))),
+        14, 0, pane)
       : [];
     const edgeFragments = new Set(edgeShapes.filter(box => box.y0 <= start + 2 && height(box) < .65 * width(box)));
     const neighbors = [...shapes, ...edgeShapes];
@@ -1151,7 +1160,7 @@
       }
       if (matchedSpeaker !== undefined) {
         const portrait = clipped ? { ...shape, clipped,
-          x0: Math.max(0, shape.x0 - 2), x1: Math.min(pixels.width, shape.x1 + 2),
+          x0: Math.max(pane.x0, shape.x0 - 2), x1: Math.min(pane.x1, shape.x1 + 2),
           y0: atDivider ? divider + 1 : shape.y0 } : { ...shape };
         recovered.push(portrait);
         speakerIds.set(portrait, matchedSpeaker);
@@ -1160,7 +1169,7 @@
     return recovered;
   }
 
-  function avatarSlots(profiles, recovered, pixels, speakerIds) {
+  function avatarSlots(profiles, recovered, pixels, speakerIds, pane) {
     const avatars = profiles.map(({ avatar }) => avatar);
     if (profiles.length < 2) return [...avatars, ...recovered];
     const sizes = avatars.map(box => Math.max(width(box), height(box))).sort((a, b) => a - b);
@@ -1173,7 +1182,7 @@
       const lane = avatars.map(box => (box.x0 + box.x1) / 2)
         .filter(x => Math.abs(x - middle) <= .20 * size).sort((a, b) => a - b);
       const center = lane[Math.floor(lane.length / 2)] ?? middle;
-      const left = Math.max(0, Math.min(pixels.width - size, avatar.x0,
+      const left = Math.max(pane.x0, Math.min(pane.x1 - size, avatar.x0,
         Math.max(avatar.x1 - size, Math.floor(center - size / 2))));
       const top = Math.max(0, Math.min(pixels.height - size, Math.floor(centerY(avatar) - size / 2)));
       const box = { x0: left, y0: top, x1: left + size, y1: top + size };
@@ -1257,28 +1266,28 @@
     }
   }
 
-  function findRegions(pixels, lines, model, colorCrops = []) {
-    const tone = dominantTone(pixels);
+  function regionsInPane(pixels, lines, model, colorCrops, pane) {
+    const tone = dominantTone(pixels, pane);
     if (!tone) {
       const topTone = dominantTone(pixels, { x0: .10 * pixels.width, x1: .90 * pixels.width,
         y1: Math.min(.20 * pixels.height, .22 * pixels.width) });
-      return { header: conversationHeader(pixels, topTone, lines), avatars: [], associatedNames: [],
+      return { header: pane.x0 === 0 ? conversationHeader(pixels, topTone, lines) : null, avatars: [], associatedNames: [],
         messages: [], quoteBodies: [], graphics: [], profiles: [], quoteSenders: [], speakerIds: new Map() };
     }
-    const shapes = components(pixels, tone);
-    const shortest = Math.min(pixels.width, pixels.height);
+    const shapes = components(pixels, tone, 0, pixels.height, 14, 0, pane);
+    const shortest = Math.min(width(pane), pixels.height);
     const minimum = Math.max(14, shortest * .028);
     const minimumAvatar = Math.max(11, shortest * .012);
-    const cards = cardCandidates(pixels, tone, shapes, minimum);
+    const cards = cardCandidates(pixels, tone, shapes, minimum, pane);
     const outlines = cards.filter(box => box.fill < .6);
     const insideCard = box => outlines.some(card => width(card) > width(box) + 2 &&
       height(card) > height(box) + 2 && overlap(card, box) >= .98);
     // Words and icons inside an outlined card can resemble a small avatar and bubble.
     const messageShapes = shapes.filter(box => !insideCard(box));
     const likelyAvatars = avatarCandidates(messageShapes, minimumAvatar, shortest * .21);
-    const detectedPairs = profilePairs(pixels, tone, messageShapes, lines, model, likelyAvatars, minimumAvatar);
-    const divider = detectedPairs.length >= 2 ? headerDivider(pixels, .16 * pixels.height) : null;
-    let { groupTitle, titleCrop } = chatHeader(lines, detectedPairs, pixels, divider);
+    const { pairs: detectedPairs, bubbles } = profilePairs(pixels, tone, messageShapes, lines, model, likelyAvatars, minimumAvatar, pane);
+    const divider = detectedPairs.length >= 2 ? headerDivider(pixels, .16 * pixels.height, pane) : null;
+    let { groupTitle, titleCrop } = chatHeader(lines, detectedPairs, pixels, divider, pane);
     const titleArea = groupTitle || titleCrop;
     const pairs = titleArea ? detectedPairs.filter(({ avatar, bubble }) =>
       overlap(avatar, titleArea) < .65 || overlap(bubble, titleArea) < .65) : detectedPairs;
@@ -1286,21 +1295,21 @@
     const speakerIds = new Map();
     const grouping = { groups: [], ids: speakerIds };
     groupSpeakers(pixels, profiles, grouping);
-    const recovered = repeatedAvatars(pixels, tone, shapes, colorCrops, profiles, lines, titleArea, speakerIds, divider);
+    const recovered = repeatedAvatars(pixels, tone, shapes, colorCrops, profiles, lines, titleArea, speakerIds, divider, pane);
     const unpairedAvatars = [...recovered, ...likelyAvatars].filter(box => !titleArea || overlap(box, titleArea) < .65);
-    const media = mediaProfiles(pixels, tone, lines, cards.filter(box => !insideCard(box)), unpairedAvatars, profiles);
+    const media = mediaProfiles(pixels, tone, lines, cards.filter(box => !insideCard(box)), unpairedAvatars, profiles, pane);
     groupSpeakers(pixels, media, grouping);
     profiles.push(...media);
     if (media.length && !groupTitle && !titleCrop && profiles.length >= 2) {
-      const mediaDivider = detectedPairs.length >= 2 ? divider : headerDivider(pixels, .16 * pixels.height);
-      ({ groupTitle, titleCrop } = chatHeader(lines, profiles, pixels, mediaDivider));
+      const mediaDivider = detectedPairs.length >= 2 ? divider : headerDivider(pixels, .16 * pixels.height, pane);
+      ({ groupTitle, titleCrop } = chatHeader(lines, profiles, pixels, mediaDivider, pane));
     }
 
     const paired = new Set(media.map(({ avatar }) => avatar));
-    const avatars = avatarSlots(profiles, recovered.filter(avatar => !paired.has(avatar)), pixels, speakerIds);
+    const avatars = avatarSlots(profiles, recovered.filter(avatar => !paired.has(avatar)), pixels, speakerIds, pane);
     const mediaCards = new Set(media.map(({ bubble }) => bubble));
     const artwork = shapes.filter(box => width(box) >= minimum && height(box) >= minimum &&
-      box.x0 > 0 && box.y0 > 0 && box.x1 < pixels.width && box.y1 < pixels.height);
+      box.x0 > pane.x0 && box.y0 > 0 && box.x1 < pane.x1 && box.y1 < pixels.height);
     const graphics = artwork.filter(box => mediaCards.has(box) || box.fill >= .5);
     const { senders, quoteBodies } = quotes(pixels, tone, shapes, lines, profiles);
     matchQuoteSpeakers(profiles, senders, speakerIds);
@@ -1308,7 +1317,7 @@
       avatars,
       groupTitle,
       titleCrop,
-      header: groupTitle ? null : conversationHeader(pixels, tone, lines, profiles),
+      header: groupTitle || pane.x0 > 0 ? null : conversationHeader(pixels, tone, lines, profiles),
       associatedNames: [
         ...profiles.filter(({ name }) => name).map(({ name }) => name.box),
         ...senders.map(({ box }) => box),
@@ -1318,13 +1327,522 @@
       graphics,
       artwork,
       tone,
+      bubbles,
       profiles,
       quoteSenders: senders,
       speakerIds,
     };
   }
 
-  const chat = { findRegions, pairInputs, matchQuoteSpeakers, titleBounds, additionalPortraits, memberStatus, messageSenderLayout,
+  function desktopPanes(pixels) {
+    const { width: w, height: h, data } = pixels;
+    if (w < 640 || w < .95 * h) return [];
+    const reach = Math.max(2, Math.round(w / 900));
+    const seams = [];
+    const brightness = i => data[i] + data[i + 1] + data[i + 2];
+    for (let x = Math.ceil(.055 * w); x < .91 * w; x++) {
+      let lighter = 0, darker = 0, rule = 0;
+      for (let row = 0; row < 24; row++) {
+        const y = (.19 + .68 * row / 23) * h;
+        const left = pixelIndex(pixels, x - reach, y);
+        const right = pixelIndex(pixels, x + reach, y);
+        const middle = pixelIndex(pixels, x, y);
+        const delta = brightness(left) - brightness(right);
+        if (delta >= 18) lighter++;
+        if (delta <= -18) darker++;
+        if (Math.abs(delta) < 12 && Math.abs(brightness(middle) - brightness(left)) >= 15 &&
+            Math.abs(brightness(middle) - brightness(right)) >= 15) rule++;
+      }
+      const strength = Math.max(lighter, darker, rule);
+      if (strength < 18) continue;
+      const previous = seams.at(-1);
+      if (previous && x - previous.end <= reach) {
+        previous.end = x;
+        previous.strength = Math.max(previous.strength, strength);
+      } else seams.push({ start: x, end: x, strength });
+    }
+    const edges = seams.filter(seam => seam.end - seam.start <= 4 * reach)
+      .sort((a, b) => b.strength - a.strength).slice(0, 6)
+      .map(seam => Math.round((seam.start + seam.end) / 2)).sort((a, b) => a - b);
+    const breaks = [0, ...edges, w];
+    return breaks.slice(1).map((x1, index) => ({ x0: breaks[index], x1 }))
+      .filter(pane => width(pane) >= Math.max(155, Math.min(245, .18 * w)));
+  }
+
+  function desktopLabel(text) {
+    const value = speakerKey(text);
+    if (!value || value.length > 54 || !/[\p{L}\p{N}]/u.test(value) ||
+        /^(?:https?:|www\.)/iu.test(value) || /[!?。！？；;]/u.test(value) ||
+        /^\d{1,2}[:：]\d{2}(?:\s*[ap]m)?$/iu.test(value) || memberStatus(value) ||
+        /^(?:chats?|all chats|messages?|inbox|profile|search|settings|contacts|more|online|active now|you|me|call|details|reply|like|follow|new message|comments?|no comments|聊天|会话|消息|私信|联系人|通讯录|搜索|设置|更多|在线|我|回复|点赞|关注|评论|全部评论)$/iu.test(value) ||
+        /^(?:type|write|send|add)\s+(?:a\s+)?(?:message|comment)\b|^(?:输入|发送|写下|发布)(?:一条)?(?:消息|评论)/iu.test(value)) return false;
+    return /\p{L}/u.test(value) || /^\+?[\d ()-]{7,}$/u.test(value);
+  }
+
+  function desktopConversationList(pixels, lines, pane, profiles) {
+    if (!pane) return { entries: [], bounds: null };
+    const tone = dominantTone(pixels, pane);
+    if (!tone) return { entries: [], bounds: null };
+    const sizes = profiles.map(({ size }) => size).sort((a, b) => a - b);
+    const typical = sizes[Math.floor(sizes.length / 2)] ?? .065 * Math.min(pixels.width, pixels.height);
+    const minimum = Math.max(11, .47 * typical);
+    const maximum = Math.max(minimum + 5, 1.8 * typical);
+    const shapes = portraitShapes(pixels, tone, pane.y0 ?? 0, minimum, maximum, pane, false);
+    return sidebarPortraits(pixels, lines, shapes, pane.x1, minimum, maximum, true);
+  }
+
+  function desktopTitle(pixels, lines, pane, firstMessage) {
+    const before = Math.min(firstMessage, .36 * pixels.height);
+    const divider = headerDivider(pixels, before, pane, true);
+    const bottom = divider ?? before;
+    const top = Math.max(0, bottom - Math.min(.17 * pixels.height, .24 * width(pane)));
+    const middle = (pane.x0 + pane.x1) / 2;
+    const tone = dominantTone(pixels, { ...pane, y0: top, y1: Math.max(top, bottom - 2) });
+    const shapes = tone ? components(pixels, tone, Math.floor(top), Math.ceil(bottom), 32, 0, pane) : [];
+    const titles = [];
+    for (const line of lines) {
+      const { box, text, confidence } = line;
+      if (box.y0 < top || box.y1 >= bottom || box.x0 < pane.x0 + 4 || box.x1 > pane.x1 - 4 ||
+          height(box) < 8 || (confidence ?? 70) < 31 || width(box) > .66 * width(pane)) continue;
+      const center = (box.x0 + box.x1) / 2;
+      const centered = Math.abs(center - middle) <= .20 * width(pane);
+      const portraitTitle = [];
+      for (const photo of shapes) {
+        const size = width(photo);
+        if (photo.y0 < top || photo.y1 > bottom || size < 12 || size > .09 * pixels.height ||
+            Math.abs(size - height(photo)) > .25 * size || photo.fill < .52 || size < .76 * height(box) ||
+            photo.x0 > pane.x0 + .38 * width(pane) ||
+            Math.abs(centerY(photo) - centerY(box)) > .64 * size) continue;
+        const parts = line.spans.filter(({ box }) => box && box.x0 >= photo.x1 - 1);
+        if (!parts.length) continue;
+        const title = bounds(parts.map(({ box }) => box));
+        if (title.x0 - photo.x1 > .69 * size || title.x1 - title.x0 < .48 * size ||
+            !desktopLabel(text.slice(parts[0].start, parts.at(-1).end))) continue;
+        portraitTitle.push({ title, portrait: photo, priority: 6, confirmed: (confidence ?? 70) >= 48 });
+      }
+      if (portraitTitle.length) {
+        titles.push(...portraitTitle);
+        continue;
+      }
+      const prefix = text.match(/^\s*(?:To|收\s*件\s*人)\s*[:：]\s*/iu)?.[0].length || 0;
+      if ((confidence ?? 70) < 48 || !desktopLabel(text.slice(prefix)) ||
+          (!prefix && !centered && box.x0 > pane.x0 + .31 * width(pane))) continue;
+      const portrait = centered && shapes.find(photo => {
+        const size = width(photo);
+        return size >= 12 && size <= .09 * pixels.height && photo.fill >= .52 &&
+          Math.abs(size - height(photo)) <= .25 * size && photo.y1 <= box.y0 &&
+          box.y0 - photo.y1 < .9 * height(box) && Math.abs((photo.x0 + photo.x1) / 2 - center) <= .55 * size;
+      });
+      if (!divider && !portrait && !prefix) continue;
+      const title = prefix ? boxForRange(line, prefix, text.length) : box;
+      if (title) titles.push({ title, portrait: portrait || undefined, confirmed: true,
+        priority: 5 * Number(!!portrait) + 4 * Number(!!prefix) + Number(centered) });
+    }
+    const selected = titles.sort((a, b) => b.priority - a.priority || a.title.y0 - b.title.y0)[0];
+    return selected && { kind: "desktop", title: selected.title, portrait: selected.portrait, pane,
+      bodyTop: divider !== null ? divider + 1 : selected.title.y1, confirmed: selected.confirmed };
+  }
+
+  function textBubble(pixels, line, pane) {
+    const { box } = line;
+    const size = height(box);
+    const y = Math.floor(box.y0 - .30 * size);
+    if (y < 0) return null;
+    const middle = Math.floor((box.x0 + box.x1) / 2);
+    const color = pixels.data.subarray(pixelIndex(pixels, middle, y), pixelIndex(pixels, middle, y) + 3);
+    const matches = (x, row) => distance(pixels.data, pixelIndex(pixels, x, row), color) <= 18;
+    for (const fraction of [.1, .3, .6, .85]) {
+      if (!matches(box.x0 + fraction * width(box), y)) return null;
+    }
+    let x0 = Math.floor(box.x0), x1 = Math.ceil(box.x1);
+    const minX = Math.max(pane.x0, x0 - Math.ceil(10 * size));
+    const maxX = Math.min(pane.x1 - 1, x1 + Math.ceil(10 * size));
+    while (x0 > minX && matches(x0 - 1, y)) x0--;
+    while (x1 < maxX && matches(x1, y)) x1++;
+    if (x0 === minX || x1 === maxX || box.x0 - x0 < .14 * size || x1 - box.x1 < .14 * size ||
+        x1 - x0 >= .69 * width(pane)) return null;
+    const side = Math.floor((x0 + box.x0) / 2);
+    let y0 = y, y1 = Math.ceil(box.y1);
+    const minY = Math.max(0, y - Math.ceil(size * 4));
+    const maxY = Math.min(pixels.height - 1, y1 + Math.ceil(size * 5));
+    while (y0 > minY && matches(side, y0 - 1)) y0--;
+    while (y1 < maxY && matches(side, y1)) y1++;
+    if (y0 === minY || y1 === maxY || y1 - y0 < 1.28 * size ||
+        !matches(side, box.y0) || !matches(side, box.y1)) return null;
+    // Check the opposite padding as well, so a line on a flat background does not become a bubble.
+    const far = Math.floor((box.x1 + x1) / 2);
+    if (!matches(far, box.y0) || !matches(far, box.y1)) return null;
+    return { x0, x1, y0, y1, color, hasText: true, flatness: 1 };
+  }
+
+  function visibleBubbleText(pixels, bubble) {
+    if (!bubble.color || bubble.flatness < .71) return false;
+    const area = { x0: bubble.x0 + .06 * width(bubble), x1: bubble.x1 - .06 * width(bubble),
+      y0: bubble.y0 + .10 * height(bubble), y1: bubble.y1 - .10 * height(bubble) };
+    return textRows(pixels, bubble.color, area).some(row => {
+      if (height(row) < .15 * height(bubble) || height(row) > .64 * height(bubble)) return false;
+      const columns = inkColumns(pixels, bubble.color, { ...area, ...row });
+      return columns.length >= 3 && columns.at(-1).x1 - columns[0].x0 >= .22 * width(bubble);
+    });
+  }
+
+  function desktopBubbles(pixels, lines, pane, chat, allowShort) {
+    const paneWidth = width(pane);
+    const lineInPane = ({ box, text }) => box.x0 > pane.x0 && box.x1 < pane.x1 &&
+      box.y0 >= .075 * pixels.height && box.y1 < .94 * pixels.height && height(box) >= 8 && /\p{L}/u.test(text);
+    const eligible = lines.filter(lineInPane).slice(0, 140);
+    const raw = (chat.bubbles || []).filter(box => box.flatness >= .68);
+    const list = [];
+    const candidates = [...raw, ...eligible.filter(({ box }) => !raw.some(bubble => overlap(bubble, box) > .84))
+      .map(line => textBubble(pixels, line, pane)).filter(Boolean)];
+    for (const box of candidates.sort((a, b) => width(b) * height(b) - width(a) * height(a))) {
+      if (box.y0 < .075 * pixels.height || box.y1 >= .94 * pixels.height || width(box) >= .68 * paneWidth ||
+          height(box) > .22 * pixels.height || width(box) < .8 * height(box) ||
+          list.some(other => overlap(box, other) > .64) ||
+          chat.avatars.some(avatar => overlap(box, avatar) > .55)) continue;
+      const hasOCR = eligible.some(({ box: text }) =>
+        text.x0 >= box.x0 && text.x1 <= box.x1 && text.y0 >= box.y0 && text.y1 <= box.y1);
+      if (!hasOCR && !visibleBubbleText(pixels, box)) continue;
+      const left = box.x0 - pane.x0, right = pane.x1 - box.x1;
+      if (Math.min(left, right) > .20 * paneWidth) continue;
+      list.push({ ...box, hasText: hasOCR, side: left <= right ? "left" : "right" });
+    }
+    if (allowShort && list.length === 2) {
+      const [first, second] = list.sort((a, b) => a.y0 - b.y0);
+      if (first.side !== second.side && first.y1 <= second.y0 && (first.hasText || second.hasText)) return list;
+    }
+    const lanes = list.filter(box => list.some(other => other !== box && other.side === box.side &&
+      Math.abs((box.side === "left" ? box.x0 - other.x0 : box.x1 - other.x1)) <= Math.max(6, .026 * paneWidth)));
+    const sides = new Set(lanes.map(({ side }) => side));
+    const flowing = list.filter(box => lanes.includes(box) ||
+      (lanes.length >= 2 && !sides.has(box.side) && lanes.every(other => box.y1 <= other.y0 || box.y0 >= other.y1)));
+    return flowing.some(({ hasText }) => hasText) ? flowing.sort((a, b) => a.y0 - b.y0) : [];
+  }
+
+  function desktopChat(pixels, lines, pane, scan, sidebar) {
+    const composer = lines.some(({ box, text }) => box.x0 >= pane.x0 && box.x1 <= pane.x1 &&
+      box.y0 >= .74 * pixels.height &&
+      /^(?:imessage|message|(?:type|write|send) (?:a |your )?message|(?:输入|发送|写)消息|说点什么|输入内容)[\s.…]*$/iu.test(speakerKey(text)));
+    const hasSidebar = sidebar.entries.length >= 2;
+    const allowShort = hasSidebar && composer;
+    const bubbles = desktopBubbles(pixels, lines, pane, scan, allowShort);
+    // The window title and its portrait can resemble a paired row near the top of the pane.
+    const first = bubbles[0]?.y0 ?? Math.min(...scan.profiles.map(({ bubble }) => bubble.y0));
+    const header = Number.isFinite(first) ? desktopTitle(pixels, lines, pane, first) : null;
+    const bodyTop = header?.bodyTop ?? 0;
+    const pairs = scan.profiles.filter(({ bubble }) => centerY(bubble) >= bodyTop);
+    const hasAvatarLane = pairs.some(({ avatar, side }) => {
+      const margin = side === "left" ? avatar.x0 - pane.x0 : pane.x1 - avatar.x1;
+      return margin <= Math.min(.18 * width(pane), 2.2 * length(avatar));
+    });
+    const paired = pairs.length >= 2 && hasAvatarLane;
+    const lanes = new Set(bubbles.map(({ side }) => side));
+    const hasBubbleFlow = bubbles.length >= 3 && (lanes.size === 2 || bubbles.length >= 4);
+    const shortConversation = allowShort && header?.confirmed && bubbles.length === 2 && lanes.size === 2;
+    const supportedFlow = hasBubbleFlow && (hasSidebar || composer || (header?.portrait && lanes.size === 2));
+    const titled = scan.groupTitle || scan.titleCrop || header;
+    if (!(paired && titled) && !(header && (shortConversation || supportedFlow))) return null;
+    const conversation = {
+      ...scan, profiles: pairs, desktopPane: pane, sidebar: sidebar.bounds,
+      sidebarAvatars: sidebar.entries.map(({ avatar }) => avatar),
+      sidebarNames: sidebar.entries.flatMap(({ name }) => name ? [name.box] : []),
+    };
+    if (header?.portrait || (header && !scan.groupTitle)) {
+      conversation.header = { ...header, title: scan.groupTitle || header.title };
+      if (header.confirmed || scan.groupTitle) conversation.groupTitle = conversation.header.title;
+    }
+    conversation.messages = scan.messages.filter(box => centerY(box) >= bodyTop);
+    for (const bubble of bubbles) {
+      if (!conversation.messages.some(box => overlap(box, bubble) > .65)) conversation.messages.push(bubble);
+    }
+    return conversation;
+  }
+
+  function commentMarker(text) {
+    return /^(?:(?:all\s+)?comments?(?:\s*[(（]?\d[\d,.]*[)）]?)?|\d[\d,.]*\s+comments?|(?:view(?: all)?\s+)?(?:all\s+)?\d[\d,.]*\s+(?:more\s+)?comments?|(?:全部|查看全部|共)?\s*\d*[\d,.]*\s*(?:条|个)?\s*评论(?:\s*[(（]?\d+[\d,.]*[)）]?)?)$/iu
+      .test(speakerKey(text));
+  }
+
+  function commentAction(text) {
+    const label = speakerKey(text);
+    if (/^\s*(?:回\s*复\s*|reply to\s+)[^:：\n]{1,35}[:：]/iu.test(label)) return false;
+    return /\b(?:reply|replies|likes?)\b|回复|点赞|展开.*评论/iu.test(label) &&
+      /^(?:\d|reply|replies|like|view|show|hide|see|edited|回复|点赞|查看|展开|收起)|(?:前|ago|昨天|today)\s+(?:reply|回复)/iu.test(label);
+  }
+
+  function commentComposer(text) {
+    return /^(?:add (?:a |your )?comment|write (?:a |your )?comment|leave a comment|发表评论|写下(?:你的)?评论|添加评论|说点什么)[\s.…]*$/iu.test(speakerKey(text));
+  }
+
+  function commentRow(pixels, tone, lines, avatar, pane, bottom) {
+    const size = length(avatar);
+    const textLeft = avatar.x1 + .04 * size;
+    const textRight = Math.min(pane.x1, avatar.x1 + 1.13 * size);
+    const area = { x0: textLeft, x1: pane.x1, y0: avatar.y0 - .17 * size,
+      y1: Math.min(bottom, avatar.y0 + .87 * size) };
+    const labels = [];
+    for (const line of lines) {
+      if (centerY(line.box) < area.y0 || centerY(line.box) > area.y1 || height(line.box) < .15 * size ||
+          height(line.box) > 1.12 * size || (line.confidence ?? 70) < 40) continue;
+      const parts = spanBoxes(line, { ...area, y0: line.box.y0, y1: line.box.y1 + 1 });
+      if (!parts.length) continue;
+      const start = parts[0].start, end = parts.at(-1).end;
+      const box = bounds(parts.map(({ box }) => box));
+      const text = line.text.slice(start, end);
+      if (box.x0 <= textRight && !commentMarker(text) && !commentAction(text) && !commentComposer(text)) {
+        labels.push({ line, box, text, start, end });
+      }
+    }
+    const first = labels.sort((a, b) => centerY(a.box) - centerY(b.box) || a.box.x0 - b.box.x0)[0];
+    const knownLabel = first && desktopLabel(first.text);
+    const left = first?.box.x0 ?? textLeft;
+    const bodyTop = first ? centerY(first.box) + .42 * Math.min(size, height(first.box)) : avatar.y0 + .66 * size;
+    const nearby = lines.filter(({ box, text }) => box.x0 >= left - .26 * size && box.x0 <= textRight + .2 * size &&
+      box.x1 <= pane.x1 && centerY(box) > bodyTop && box.y0 < Math.min(bottom, avatar.y0 + 3.55 * size) &&
+      box !== first?.line.box && !commentMarker(text)).sort((a, b) => centerY(a.box) - centerY(b.box));
+    const action = nearby.find(({ text }) => commentAction(text));
+    const body = nearby.find(({ box, text }) => (!action || centerY(box) < centerY(action.box)) &&
+      box.y0 <= avatar.y0 + 1.32 * size && /\p{L}/u.test(text) && !commentComposer(text));
+    const authorAbove = messageTop => {
+      const box = toolbarText(pixels, tone, {
+        x0: textLeft, x1: Math.min(pane.x1, textLeft + 5.8 * size), y0: Math.max(0, area.y0),
+        y1: Math.min(messageTop - 1, avatar.y0 + .79 * size),
+      }, Math.max(4, .35 * size), .82 * size);
+      return box && height(box) >= .15 * size && width(box) >= .21 * size ? { box, label: "" } : null;
+    };
+    // Sparse OCR can skip the author and start on the first line of a wrapped comment.
+    if ((body || action) && first && /\p{L}/u.test(first.text)) {
+      const name = authorAbove(first.box.y0);
+      if (name && first.box.y0 - name.box.y1 >= Math.max(2, .04 * size)) {
+        return { avatar, size, side: "left", name, bubble: first.box, body: first.line, bodyStart: first.start, action: !!action };
+      }
+    }
+    if (body && knownLabel && width(first.box) <= Math.min(6.5 * size, .52 * width(pane))) {
+      const box = first.box.y1 > body.box.y0
+        ? { ...first.box, y1: Math.max(first.box.y0 + 1, body.box.y0) } : first.box;
+      return { avatar, size, side: "left", name: { ...first, box, label: first.text.trim().replace(/^[@＠]/u, "") },
+        bubble: body.box, body, action: !!action };
+    }
+    // Scan above the body when OCR could not read the author separately from the portrait.
+    if (body && action) {
+      const name = authorAbove(body.box.y0);
+      if (name) return { avatar, size, side: "left", name, bubble: body.box, body, action: true };
+    }
+
+    const sameRow = knownLabel && action && lines.find(({ box, text }) =>
+      box.x0 >= first.box.x1 && box.x0 - first.box.x1 <= .71 * size && box.x1 <= pane.x1 &&
+      Math.abs(centerY(box) - centerY(first.box)) <= .36 * height(first.box) &&
+      /\p{L}/u.test(text) && !commentAction(text));
+    if (sameRow) {
+      return { avatar, size, side: "left", name: { ...first, label: first.text.trim().replace(/^[@＠]/u, "") },
+        bubble: sameRow.box, body: sameRow, action: true };
+    }
+
+    // On an inline comment, an account handle occupies the first token on the author's row.
+    const handle = first?.text.match(/^\s*(@?[a-z0-9_.]{2,30})(?=\s+\S)/iu);
+    if (!handle || !action) return null;
+    const start = first.start + handle[0].indexOf(handle[1]);
+    const end = start + handle[1].length;
+    const name = boxForRange(first.line, start, end);
+    const inlineBody = boxForRange(first.line, end, first.end);
+    if (!name || !inlineBody || inlineBody.x1 <= name.x1 || inlineBody.x0 < name.x1 - 1) return null;
+    return { avatar, size, side: "left", name: { box: name, label: handle[1].replace(/^@/u, ""),
+      line: first.line, start, end }, bubble: inlineBody, body: first.line, bodyStart: end, action: true };
+  }
+
+  function desktopComments(pixels, lines, pane, cropped = false) {
+    const inPane = ({ box }) => box.x0 >= pane.x0 + 2 && box.x1 <= pane.x1 && box.y1 < pixels.height;
+    const text = lines.filter(inPane);
+    const heading = text.filter(({ text, box }) => commentMarker(text) && box.y0 <= .46 * pixels.height)
+      .sort((a, b) => a.box.y0 - b.box.y0)[0];
+    const composer = text.find(({ text, box }) => commentComposer(text) && box.y0 >= .48 * pixels.height);
+    const requireActions = cropped || !heading;
+    if ((!heading && !composer) || (requireActions && text.filter(({ text }) => commentAction(text)).length < 2)) return null;
+    const tone = dominantTone(pixels, pane);
+    if (!tone) return null;
+    const shortest = Math.min(width(pane), pixels.height);
+    const top = Math.max(0, Math.floor(heading?.box.y1 ?? .06 * pixels.height));
+    const bottom = composer?.box.y0 ?? pixels.height;
+    const avatars = portraitShapes(pixels, tone, top, Math.max(10, shortest * .025), shortest * .23, pane, false);
+    const comments = avatars.filter(box => box.x0 < pane.x0 + .43 * width(pane) && box.y1 <= bottom)
+      .map(avatar => commentRow(pixels, tone, text, avatar, pane, bottom)).filter(Boolean);
+    const lanes = comments.map(row => comments.filter(other => other === row || closeLane(row.avatar, other.avatar)));
+    const primary = lanes.sort((a, b) => b.length - a.length)[0] || [];
+    if (primary.length < 2 || (requireActions && primary.filter(row => row.action).length < 2)) return null;
+    const profiles = comments.filter(row => primary.includes(row) || primary.some(parent => {
+      const indentation = row.avatar.x0 - parent.avatar.x0;
+      return indentation >= .58 * parent.size && indentation <= 2.5 * parent.size &&
+        row.size >= .52 * parent.size && row.size <= 1.2 * parent.size &&
+        row.avatar.y0 > parent.avatar.y0 && row.avatar.y0 - parent.avatar.y0 <= 5.7 * parent.size;
+    }));
+    const speakerIds = new Map();
+    groupSpeakers(pixels, profiles, { groups: [], ids: speakerIds });
+    const quoteSenders = [];
+    const quoteBodies = [];
+    for (const { body, bodyStart = 0 } of profiles) {
+      const target = body.text.slice(bodyStart).match(/^\s*(?:回\s*复\s*|reply to\s+)([@＠]?[^:：!?。！？，,\n]{1,29})\s*[:：]/iu);
+      if (!target) continue;
+      const label = target[1].trim();
+      const start = bodyStart + target[0].indexOf(target[1]);
+      const end = start + label.length;
+      const box = quoteNameBounds(pixels, tone, body, start, end, bodyStart + target[0].length - 1);
+      if (!box || !desktopLabel(label)) continue;
+      quoteSenders.push({ box, label: label.replace(/^[@＠]/u, "") });
+      quoteBodies.push({ line: body, start: bodyStart + target[0].length });
+    }
+    matchQuoteSpeakers(profiles, quoteSenders, speakerIds);
+    return {
+      desktopPane: pane, commentPane: pane, avatars: profiles.map(({ avatar }) => avatar), messages: profiles.map(({ bubble }) => bubble),
+      associatedNames: [...profiles.map(({ name }) => name.box), ...quoteSenders.map(({ box }) => box)],
+      profiles, quoteSenders, quoteBodies, speakerIds, graphics: [], tone,
+    };
+  }
+
+  function coloredInk(pixels, box, background) {
+    let accent = 0, ink = 0;
+    for (let y = Math.ceil(box.y0); y < box.y1; y += 2) {
+      for (let x = Math.ceil(box.x0); x < box.x1; x += 2) {
+        const i = pixelIndex(pixels, x, y);
+        if (distance(pixels.data, i, background) <= 72) continue;
+        ink++;
+        const rgb = pixels.data.subarray(i, i + 3);
+        if (Math.max(...rgb) - Math.min(...rgb) >= 41) accent++;
+      }
+    }
+    return ink > 5 ? accent / ink : 0;
+  }
+
+  function regroupDesktopSpeakers(pixels, chat) {
+    const { speakerIds: previous, profiles, avatars } = chat;
+    const ids = new Map();
+    groupSpeakers(pixels, profiles, { groups: [], ids });
+    const previousGroups = new Map();
+    for (const { avatar } of profiles) {
+      const speaker = previous.get(avatar);
+      if (!previousGroups.has(speaker)) previousGroups.set(speaker, []);
+      previousGroups.get(speaker).push(avatar);
+    }
+    for (const box of avatars) {
+      const sources = previousGroups.get(previous.get(box));
+      if (!sources) continue;
+      const source = sources.find(avatar => overlap(avatar, box) > .9);
+      if (source) {
+        ids.set(box, ids.get(source));
+        continue;
+      }
+      // Recovered portraits inherit an identity only when the original group still agrees.
+      const speaker = ids.get(sources[0]);
+      if (sources.every(avatar => ids.get(avatar) === speaker)) ids.set(box, speaker);
+    }
+    chat.speakerIds = ids;
+  }
+
+  function inlineDesktopSenders(pixels, lines, chat) {
+    let namedProfiles = false;
+    const quoteStarts = new Set(chat.quoteBodies.map(({ line }) => line));
+    for (const bubble of chat.messages) {
+      if (!bubble.color) continue;
+      const inside = lines.filter(({ box }) => box.x0 >= bubble.x0 && box.x1 <= bubble.x1 &&
+        box.y0 >= bubble.y0 && box.y1 <= bubble.y1).sort((a, b) => a.box.y0 - b.box.y0);
+      const [first, next] = inside;
+      if (!next || quoteStarts.has(first) || !desktopLabel(first.text) || (first.confidence ?? 70) < 53 ||
+          first.box.y0 - bubble.y0 > .94 * height(first.box) || next.box.y0 <= first.box.y1 ||
+          first.box.x0 - bubble.x0 > 1.58 * height(first.box) ||
+          coloredInk(pixels, first.box, bubble.color) < .61 || coloredInk(pixels, next.box, bubble.color) > .40 ||
+          chat.associatedNames.some(box => overlap(box, first.box) > .55)) continue;
+      const profile = chat.profiles.find(profile => overlap(profile.bubble, bubble) >= .8);
+      if (profile && !profile.name) {
+        profile.name = { box: first.box, label: first.text, line: first, start: 0, end: first.text.length };
+        namedProfiles = true;
+      }
+      chat.associatedNames.push(first.box);
+    }
+    if (namedProfiles) regroupDesktopSpeakers(pixels, chat);
+  }
+
+  function embeddedDesktopQuotes(pixels, lines, chat) {
+    const quoted = new Map(chat.quoteBodies.map(({ line, start }) => [line, start]));
+    for (const bubble of chat.messages) {
+      if (!bubble.color || height(bubble) < 29 || width(bubble) < 42) continue;
+      const scope = { x0: Math.ceil(bubble.x0) + 2, x1: Math.floor(bubble.x0 + .27 * width(bubble)) };
+      const top = Math.ceil(bubble.y0) + 2;
+      const bottom = Math.floor(bubble.y0 + .90 * height(bubble));
+      if (scope.x1 <= scope.x0 || bottom <= top) continue;
+      const rails = components(pixels, bubble.color, top, bottom, 45, 0, scope)
+        .filter(box => width(box) <= .18 * height(box) && height(box) >= 15 && box.fill >= .72 && box.y1 < bottom);
+      for (const rail of rails) {
+        const inside = lines.filter(({ box }) => centerY(box) >= rail.y0 && centerY(box) <= rail.y1 &&
+          box.x0 >= rail.x1 && box.x0 - rail.x1 < Math.max(22, 1.18 * height(box)) && box.x1 <= bubble.x1)
+          .sort((a, b) => a.box.y0 - b.box.y0);
+        const first = inside[0];
+        if (!first || quoted.has(first) || inside.length < 2 ||
+            !lines.some(({ box }) => box.y0 >= rail.y1 && box.y1 <= bubble.y1 &&
+              box.x0 >= bubble.x0 && box.x1 <= bubble.x1)) continue;
+        const short = first.text.match(/^\s*([^:：]{1,31}?)\s*[:：]/u);
+        const raw = short ? short[1] : first.text;
+        const label = raw.trim();
+        if (!desktopLabel(label) || (first.confidence ?? 70) < 48 || label.length > 36) continue;
+        const start = short ? short[0].indexOf(raw) : 0;
+        const box = short ? quoteNameBounds(pixels, bubble.color, first, start, start + raw.length, short[0].length - 1) : first.box;
+        if (!box) continue;
+        chat.quoteSenders.push({ box, label });
+        chat.associatedNames.push(box);
+        quoted.set(first, short ? short[0].length : first.text.length);
+        for (const line of inside.slice(1)) if (!quoted.has(line)) quoted.set(line, 0);
+      }
+    }
+    chat.quoteBodies = [...quoted].map(([line, start]) => ({ line, start }));
+  }
+
+  function findRegions(pixels, lines, model, colorCrops = []) {
+    const whole = { x0: 0, x1: pixels.width };
+    const panes = desktopPanes(pixels);
+    let base;
+    let best = null;
+    let comments = null;
+    let bestEvidence = 0;
+    for (const [index, pane] of panes.entries()) {
+      const foundComments = desktopComments(pixels, lines, pane);
+      if (foundComments) {
+        if (!comments || foundComments.profiles.length > comments.profiles.length) comments = foundComments;
+        continue;
+      }
+      const crops = colorCrops.filter(box => box.x0 >= pane.x0 && box.x1 <= pane.x1);
+      const scan = regionsInPane(pixels, lines, model, crops, pane);
+      if (pane.x0 === 0 && pane.x1 === whole.x1) base = scan;
+      const previous = panes[index - 1];
+      const sidebar = desktopConversationList(pixels, lines, previous?.x1 === pane.x0 ? previous : null, scan.profiles);
+      const found = desktopChat(pixels, lines, pane, scan, sidebar);
+      if (!found) continue;
+      const drawer = panes[index + 1];
+      if (drawer?.x0 === pane.x1) {
+        const members = lines.find(({ box, text }) => box.x0 >= drawer.x0 && box.x1 <= drawer.x1 &&
+          box.y0 < .33 * pixels.height &&
+          /^(?:(?:(?:group|channel) )?(?:members|participants)|群成员(?:列表)?|成员列表)(?:[\s(（]*\d+[)）]?)?$/iu.test(speakerKey(text)));
+        if (members) {
+          const list = desktopConversationList(pixels, lines, { ...drawer, y0: members.box.y1 }, found.profiles);
+          found.sidebarAvatars.push(...list.entries.map(({ avatar }) => avatar));
+          found.sidebarNames.push(...list.entries.flatMap(({ name }) => name ? [name.box] : []));
+        }
+      }
+      const evidence = Math.min(6, found.messages.length) + Math.min(6, 2 * found.profiles.length) +
+        (found.sidebar ? 5 : 0) + (found.header?.portrait ? 2 : 0);
+      if (evidence > bestEvidence) {
+        best = found;
+        bestEvidence = evidence;
+      }
+    }
+    if (best) {
+      embeddedDesktopQuotes(pixels, lines, best);
+      inlineDesktopSenders(pixels, lines, best);
+      matchQuoteSpeakers(best.profiles, best.quoteSenders, best.speakerIds);
+      return best;
+    }
+    if (!panes.length) comments = desktopComments(pixels, lines, whole, true);
+    return comments || base || regionsInPane(pixels, lines, model, colorCrops, whole);
+  }
+
+  const chat = { findRegions, pairInputs, matchQuoteSpeakers, titleBounds, additionalPortraits, desktopLabel, memberStatus, messageSenderLayout,
     messageCaptionCrops, captionNames, stickerRegions };
   if (typeof module !== "undefined") module.exports = chat;
   else window.ChatLayout = chat;
