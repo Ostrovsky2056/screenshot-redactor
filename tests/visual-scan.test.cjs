@@ -78,3 +78,46 @@ test("rereads a missed sidebar preview and returns only its sender span", async 
   const result = await findRegions(canvas, [], null, () => true, null, read);
   assert.deepEqual(result.associatedNames, [{ x0: 75, x1: 116, y0: 82, y1: 94 }]);
 });
+
+test("rereads the composer placeholder and protects only the recipient", async t => {
+  const width = 600, height = 350;
+  const pixels = { width, height, data: new Uint8ClampedArray(width * height * 4).fill(247) };
+  const canvas = { width, height, getContext: () => ({ getImageData: () => pixels }) };
+  const composer = { x0: 80, y0: 287, x1: 592, y1: 341 };
+  const crop = { x0: 100, y0: 305, x1: 212, y1: 322 };
+  const prefix = "发 送 给 ";
+  const title = "一 光 书 屋";
+  function line(text) {
+    const spans = [...text.matchAll(/\S/gu)].map(({ index }) => ({
+      start: index, end: index + 1, box: { x0: 102 + 8 * index, x1: 107 + 8 * index, y0: 306, y1: 320 },
+    }));
+    return { text, spans, box: { ...spans[0].box, x1: spans.at(-1).box.x1 } };
+  }
+  for (const span of line(prefix + title).spans) {
+    const first = span.start === prefix.length;
+    const { x0, x1, y0, y1 } = first ? { ...span.box, x0: 143, y0: 311, y1: 314 } : span.box;
+    for (let y = y0; y < y1; y++) {
+      for (let x = x0; x < x1; x++) pixels.data.set([144, 144, 144, 255], (y * width + x) * 4);
+    }
+  }
+  global.ChatLayout = { ...require("../assets/chat-layout.js"), findRegions: () => ({
+    avatars: [], associatedNames: [], messages: [], quoteBodies: [], graphics: [], profiles: [], quoteSenders: [],
+    speakerIds: new Map(), workspaceComposer: composer, composerTargetCrop: crop,
+  }) };
+  global.ChatLayoutModel = {};
+  global.HighlightMentions = { findCrops: () => [] };
+  t.after(() => {
+    delete global.ChatLayout;
+    delete global.ChatLayoutModel;
+    delete global.HighlightMentions;
+  });
+  const read = text => async areas => {
+    assert.deepEqual(areas, [crop]);
+    return new Map([[crop, { line: line(text), confidence: 94 }]]);
+  };
+
+  const result = await findRegions(canvas, [], null, () => true, null, read(prefix + title));
+  assert.deepEqual(result.associatedNames, [{ x0: 143, x1: 203, y0: 306, y1: 320 }]);
+  const draft = await findRegions(canvas, [], null, () => true, null, read("这是正在编辑的消息"));
+  assert.deepEqual(draft.associatedNames, []);
+});

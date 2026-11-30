@@ -501,20 +501,30 @@ test("recognizes a tabbed desktop workspace across a sidebar gutter and preserve
   const navigation = { x0: 22, y0: 133, x1: 68, y1: 179 };
   pic.fill(22, 133, 46, 46, [249, 249, 249], 22);
   pic.label("消息", 106, 23);
+  function paleLogo(x, y, size) {
+    pic.fill(x + 8, y, size - 16, 5, [170, 53, 76]);
+    pic.fill(x, y + 8, size, size - 8, [123, 155, 194], 6);
+  }
   const shortcuts = [];
   for (const [index, label] of ["依柳", "技术分享", "发布流程", "周报"].entries()) {
     const x = 114 + 90 * index;
-    pic.fill(x, 72, 47, 47, [114 + 20 * index, 140, 206], 22);
+    if (index === 0) paleLogo(x, 72, 47);
+    else pic.fill(x, 72, 47, 47, [114 + 20 * index, 140, 206], 22);
     shortcuts.push({ avatar: { x0: x, y0: 72, x1: x + 47, y1: 119 }, name: pic.label(label, x - 4, 128) });
   }
   const rows = [];
   for (const [index, y] of [192, 278, 364, 450, 536, 622, 708].entries()) {
     if (index === 0) pic.fill(103, y - 12, 375, 74, [221, 232, 249], 7);
-    pic.fill(114, y, 48, 48, [123 + 15 * index, 133, 181 - 8 * index], 23);
+    const avatarTop = index === 4 ? y - 4 : y;
+    if (index === 0) paleLogo(114, y, 48);
+    else if (index === 4) {
+      pic.fill(114, avatarTop, 48, 48, [77, 141, 90], 23);
+      pic.fill(117, avatarTop + 3, 42, 42, [249, 249, 249], 20);
+    } else pic.fill(114, y, 48, 48, [123 + 15 * index, 133, 181 - 8 * index], 23);
     const name = pic.label(["设计读书会", "技术讨论群", "临时项目", "测试通讯录", "周末讨论组", "春日分享会", "内部协作群"][index],
-      179, y + 5, index !== 2);
+      179, y + 5, index !== 0 && index !== 2);
     const preview = pic.label("Ada Lin: Please review", 179, y + 33, true, 8);
-    rows.push({ avatar: { x0: 114, y0: y, x1: 162, y1: y + 48 }, name, preview,
+    rows.push({ avatar: { x0: 114, y0: avatarTop, x1: 162, y1: avatarTop + 48 }, name, preview,
       sender: boxForRange(pic.lines.at(-1), 0, "Ada Lin".length) });
     rows.at(-1).clock = pic.label("10:25", 421, y + 5, true, 8);
     if (index === 1) {
@@ -525,7 +535,8 @@ test("recognizes a tabbed desktop workspace across a sidebar gutter and preserve
       title.spans.push(...clock.spans.map(span => ({ ...span, start: span.start + offset, end: span.end + offset })));
     }
   }
-  pic.avatar(pane + 19, 23, [129, 168, 182]);
+  paleLogo(pane + 19, 23, 48);
+  const headerAvatar = { x0: pane + 19, x1: pane + 67, y0: 23, y1: 71 };
   const title = pic.label("设计读书会", pane + 83, 30);
   pic.fill(pane + 80, 63, 67, 32, [215, 227, 249], 7);
   const tabs = pic.label("消息 文件 云 文 档 群 公 告", pane + 88, 71, true, 10);
@@ -562,12 +573,14 @@ test("recognizes a tabbed desktop workspace across a sidebar gutter and preserve
   assert(result.sidebar);
   assert(covers([result.groupTitle], title));
   assert(!covers([result.groupTitle], tabs));
+  assert(result.header.portrait && covers([result.header.portrait], headerAvatar));
   assert(covers(result.chromeAvatars, account));
   assert(covers(result.chromeAvatars, headerAccount));
   assert(!covers(result.chromeAvatars, navigation));
   assert(!covers(result.chromeAvatars, video));
   assert(rows.every(row => covers(result.sidebarAvatars, row.avatar)));
   assert(shortcuts.every(({ avatar, name }) => covers(result.sidebarAvatars, avatar) && covers(result.sidebarNames, name)));
+  assert(shortcuts.every(({ name }) => !covers(result.sidebarAvatars, name)));
   assert(rows.every(({ name }, index) => index === 2 || covers(result.sidebarNames, name)));
   assert(rows.every(({ sender }) => covers(result.sidebarNames, sender)));
   assert(rows.every(({ preview, clock }) => !covers(result.sidebarNames, preview) && !covers(result.sidebarNames, clock)));
@@ -577,10 +590,12 @@ test("recognizes a tabbed desktop workspace across a sidebar gutter and preserve
   assert(covers([result.composerTarget], target));
   assert(!covers([result.composerTarget], input));
 
-  const sparse = findRegions(pic, pic.lines.filter(({ box }) => box !== tabs && box !== title), model);
+  const sparse = findRegions(pic, pic.lines.filter(({ box }) => box !== tabs && box !== title && box !== input), model);
   assert(sparse.workspaceTabs);
   assert(covers([sparse.header.title], title));
   assert(!sparse.groupTitle);
+  assert(!sparse.composerTarget);
+  assert(sparse.composerTargetCrop && covers([sparse.composerTargetCrop], input));
   assert(senders.every(box => covers(sparse.associatedNames, box)));
 });
 

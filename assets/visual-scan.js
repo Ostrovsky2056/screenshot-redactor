@@ -337,10 +337,20 @@
       }
     }
     const sidebarPreviewReadings = [];
-    if (readTitle && chat.sidebarPreviewCrops?.length) {
-      const readings = await readTitle(chat.sidebarPreviewCrops.slice(0, 24)).catch(() => new Map());
-      for (const [area, reading] of readings) {
-        if (!reading.line || !(reading.confidence >= 52)) continue;
+    const previewCrops = (chat.sidebarPreviewCrops || []).slice(0, 24);
+    const composerCrop = chat.composerTargetCrop;
+    const reread = composerCrop ? [composerCrop, ...previewCrops] : previewCrops;
+    if (readTitle && reread.length) {
+      const readings = await readTitle(reread).catch(() => new Map());
+      const composer = readings.get(composerCrop);
+      if (composer?.line && composer.confidence >= 55) {
+        const target = ChatLayout.composerRecipient(composer.line, chat.workspaceComposer, readPixels());
+        const before = chat.composerTarget;
+        if (target && (!before || target.x1 - target.x0 >= before.x1 - before.x0)) chat.composerTarget = target;
+      }
+      for (const area of previewCrops) {
+        const reading = readings.get(area);
+        if (!reading?.line || !(reading.confidence >= 52)) continue;
         const bounds = { x0: area.x0 - 3, x1: area.x1 + 3, y0: area.y0 - 3, y1: area.y1 + 3 };
         sidebarPreviewReadings.push({ line: reading.line, area: bounds });
         const height = area.y1 - area.y0;

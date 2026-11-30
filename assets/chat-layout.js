@@ -1414,6 +1414,61 @@
     return /\p{L}/u.test(value) || /^\+?[\d ()-]{7,}$/u.test(value);
   }
 
+  function workspacePortraitBounds(pixels, avatar) {
+    const size = Math.round(width(avatar));
+    if (avatar.clipped || size < 12) return avatar;
+    const x0 = Math.floor(avatar.x0), x1 = Math.ceil(avatar.x1);
+    const rails = [];
+    for (let dx = 3; dx <= Math.max(5, Math.round(.17 * size)); dx += 2) {
+      if (x0 - dx >= 0) rails.push(x0 - dx);
+      if (x1 + dx < pixels.width) rails.push(x1 + dx);
+    }
+    if (rails.length < 3) return avatar;
+    const reach = Math.ceil(.27 * size);
+    const top = Math.max(0, Math.floor(avatar.y0) - reach);
+    const bottom = Math.min(pixels.height, Math.ceil(avatar.y1) + reach);
+    const minimumInk = Math.max(2, Math.round(.055 * size));
+    const maximumGap = Math.max(2, Math.round(.07 * size));
+    const bands = [];
+    const { data } = pixels;
+    for (let y = top; y < bottom; y++) {
+      // Sample this row's background so that a selected tile and the rest of the list can use different colors.
+      const tone = [0, 1, 2].map(channel => {
+        const values = rails.map(x => data[pixelIndex(pixels, x, y) + channel]).sort((a, b) => a - b);
+        return values[Math.floor(values.length / 2)];
+      });
+      let ink = 0;
+      for (let x = x0; x < x1; x++) ink += Number(distance(data, pixelIndex(pixels, x, y), tone) > 44);
+      if (ink < minimumInk) continue;
+      const previous = bands.at(-1);
+      if (previous && y - previous.y1 <= maximumGap) previous.y1 = y + 1;
+      else bands.push({ y0: y, y1: y + 1 });
+    }
+    const band = bands.find(({ y0, y1 }) => y0 <= centerY(avatar) && y1 >= centerY(avatar) &&
+      Math.min(y1, avatar.y1) - Math.max(y0, avatar.y0) >= .6 * height(avatar));
+    if (!band) return avatar;
+    const y0 = Math.min(avatar.y0, band.y0), y1 = Math.max(avatar.y1, band.y1);
+    // Bridge light gaps in a logo only while the result still fits its portrait slot.
+    return y1 - y0 <= 1.18 * size ? { ...avatar, y0, y1 } : avatar;
+  }
+
+  function workspaceSelectedName(pixels, avatar, tile) {
+    const size = length(avatar);
+    const area = {
+      x0: avatar.x1 + .08 * size, x1: tile.x1 - .38 * size,
+      y0: Math.max(tile.y0 + .09 * height(tile), avatar.y0 - .13 * size),
+      y1: Math.min(tile.y0 + .57 * height(tile), avatar.y0 + .64 * size),
+    };
+    const tone = dominantTone(pixels, tile);
+    if (!tone) return null;
+    for (const row of textRows(pixels, tone, area)) {
+      if (height(row) < .10 * size || height(row) > .57 * size) continue;
+      const box = toolbarText(pixels, tone, { ...area, ...row }, Math.max(4, .28 * size), .65 * size);
+      if (box && width(box) >= .25 * size) return { box, label: "" };
+    }
+    return null;
+  }
+
   function desktopConversationList(pixels, lines, pane, profiles, tabbed = false) {
     if (!pane) return { entries: [], bounds: null };
     const tone = dominantTone(pixels, pane);
@@ -1423,20 +1478,29 @@
     const minimum = Math.max(11, .47 * typical);
     const maximum = Math.max(minimum + 5, 1.8 * typical);
     const shapes = portraitShapes(pixels, tone, pane.y0 ?? 0, minimum, maximum, pane, false);
-    if (tabbed) {
-      const tiles = components(pixels, tone, 0, pixels.height, 31, 0, pane).filter(box =>
-        height(box) >= typical && height(box) <= 2.5 * typical && box.fill > .65 &&
-        (width(box) >= .55 * width(pane) || (box.y0 < .16 * pixels.height &&
-          width(box) >= 1.25 * typical && width(box) <= 1.9 * typical)));
-      for (const tile of tiles) {
-        const selectedTone = dominantTone(pixels, tile);
-        if (!selectedTone) continue;
-        for (const avatar of portraitShapes(pixels, selectedTone, tile.y0, minimum, maximum, tile, false)) {
-          if (!shapes.some(box => overlap(box, avatar) >= .75)) shapes.push(avatar);
-        }
+    const tiles = tabbed ? components(pixels, tone, 0, pixels.height, 31, 0, pane).filter(box =>
+      height(box) >= typical && height(box) <= 2.5 * typical && box.fill > .65 &&
+      (width(box) >= .55 * width(pane) || (box.y0 < .16 * pixels.height &&
+        width(box) >= 1.25 * typical && width(box) <= 1.9 * typical))) : [];
+    for (const tile of tiles) {
+      const selectedTone = dominantTone(pixels, tile);
+      if (!selectedTone) continue;
+      for (const avatar of portraitShapes(pixels, selectedTone, tile.y0, minimum, maximum, tile, false)) {
+        if (!shapes.some(box => overlap(box, avatar) >= .75)) shapes.push(avatar);
       }
     }
-    return { ...sidebarPortraits(pixels, lines, shapes, pane.x1, minimum, maximum, true, tabbed), pane };
+    const list = sidebarPortraits(pixels, lines, shapes, pane.x1, minimum, maximum, true, tabbed);
+    if (tabbed) {
+      for (const entry of list.entries) {
+        const avatar = workspacePortraitBounds(pixels, entry.avatar);
+        entry.avatar = avatar;
+        if (entry.name || entry.shortcut) continue;
+        const middle = (avatar.x0 + avatar.x1) / 2;
+        const tile = tiles.find(box => width(box) >= .55 * width(pane) && inside(box, middle, centerY(avatar)));
+        if (tile) entry.name = workspaceSelectedName(pixels, avatar, tile);
+      }
+    }
+    return { ...list, pane };
   }
 
   function workspaceTabs(pixels, lines, pane) {
@@ -1546,6 +1610,42 @@
     return { ...name, box: bounds([name.box, ink]) };
   }
 
+  function composerTextArea(field) {
+    const size = height(field);
+    return { x0: field.x0 + .10 * size, x1: field.x0 + .55 * width(field),
+      y0: field.y0 + .17 * size, y1: field.y1 - .17 * size };
+  }
+
+  function composerRecipient(line, field, pixels) {
+    const area = { ...field, x1: field.x0 + .55 * width(field) };
+    const parts = spanBoxes(line, area);
+    if (!parts.length || parts[0].box.x0 > field.x0 + height(field)) return null;
+    const start = parts[0].start, end = parts.at(-1).end;
+    const value = line.text.slice(start, end);
+    const prefix = value.match(/^\s*(?:发\s*送\s*给|send to|message to)\s*[:：]?\s*/iu);
+    if (!prefix || !desktopLabel(value.slice(prefix[0].length))) return null;
+    const target = boxForRange(line, start + prefix[0].length, end);
+    if (!target || target.y0 < field.y0 || target.y1 > field.y1 || height(target) > .6 * height(field)) return null;
+    const tone = dominantTone(pixels, composerTextArea(field));
+    if (!tone) return target;
+    const prefixBox = boxForRange(line, start, start + prefix[0].trimEnd().length);
+    if (!prefixBox) return target;
+    const size = Math.max(height(target), height(prefixBox));
+    const columns = inkColumns(pixels, tone, {
+      x0: Math.max(prefixBox.x0, target.x0 - size), x1: Math.min(target.x1, target.x0 + .5 * size),
+      y0: Math.max(field.y0 + 1, Math.min(target.y0, prefixBox.y0) - 2),
+      y1: Math.min(field.y1 - 1, Math.max(target.y1, prefixBox.y1) + 2),
+    });
+    // A thin initial glyph can extend left of its OCR box. Use the last visible gap after the prefix.
+    let left = target.x0;
+    for (let i = 1; i < columns.length; i++) {
+      const x = columns[i].x0;
+      if (x > target.x0 + .10 * size) break;
+      if (x >= target.x0 - .60 * size && x - columns[i - 1].x1 >= Math.max(3, .17 * size)) left = Math.min(x, target.x0);
+    }
+    return left < target.x0 ? { ...target, x0: left } : target;
+  }
+
   function workspaceInput(pixels, lines, pane) {
     const bottom = Math.floor(.77 * pixels.height);
     const tone = dominantTone(pixels, { ...pane, y0: bottom });
@@ -1555,18 +1655,15 @@
         height(box) <= .14 * pixels.height && box.fill <= .36 && box.y1 >= .91 * pixels.height)
       .sort((a, b) => b.y1 - a.y1)[0];
     if (!field) return null;
-    const area = { ...field, x1: Math.min(field.x1, field.x0 + .55 * width(field)) };
-    for (const line of lines) {
-      const parts = spanBoxes(line, area);
-      if (!parts.length) continue;
-      const start = parts[0].start, end = parts.at(-1).end;
-      const value = line.text.slice(start, end);
-      const prefix = value.match(/^\s*(?:发\s*送\s*给|send to|message to)\s*[:：]?\s*/iu);
-      if (!prefix || !desktopLabel(value.slice(prefix[0].length)) || parts[0].box.x0 > field.x0 + height(field)) continue;
-      const target = boxForRange(line, start + prefix[0].length, end);
-      if (target && target.y0 >= field.y0 && target.y1 <= field.y1 && height(target) <= .6 * height(field)) return { field, target };
-    }
-    return { field, target: null };
+    const target = lines.map(line => composerRecipient(line, field, pixels)).find(Boolean) || null;
+    const size = height(field);
+    const area = composerTextArea(field);
+    const paper = dominantTone(pixels, area);
+    if (!paper) return { field, target };
+    const row = textRows(pixels, paper, area).find(box => height(box) >= .09 * size && height(box) <= .55 * size);
+    const crop = row && toolbarText(pixels, paper, { ...area, ...row }, Math.max(4, .26 * size), .8 * size);
+    const targetCrop = crop && width(crop) >= .55 * size && (!target || crop.x1 - target.x1 > .14 * size) ? crop : null;
+    return { field, target, targetCrop };
   }
 
   function workspaceAvatars(pixels, pane, header, sidebar) {
@@ -1777,9 +1874,11 @@
     }
     if (tabs) {
       conversation.workspaceTabs = tabs;
+      if (header.portrait) header.portrait = workspacePortraitBounds(pixels, header.portrait);
       const input = workspaceInput(pixels, lines, pane);
       conversation.workspaceComposer = input?.field;
       conversation.composerTarget = input?.target;
+      conversation.composerTargetCrop = input?.targetCrop;
       const previews = workspacePreviews(pixels, lines, sidebar);
       conversation.sidebarNames.push(...previews.names);
       conversation.sidebarPreviewCrops = previews.crops;
@@ -2092,7 +2191,7 @@
   }
 
   const chat = { findRegions, pairInputs, matchQuoteSpeakers, titleBounds, additionalPortraits, desktopLabel, memberStatus, messageSenderLayout,
-    messageCaptionCrops, captionNames, stickerRegions, previewSender };
+    messageCaptionCrops, captionNames, stickerRegions, previewSender, composerRecipient };
   if (typeof module !== "undefined") module.exports = chat;
   else window.ChatLayout = chat;
 })();
