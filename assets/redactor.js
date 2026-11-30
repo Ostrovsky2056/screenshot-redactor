@@ -115,6 +115,8 @@
   const avatarTemplate = document.querySelector("#speaker-avatar-template");
   const avatarInput = document.querySelector("#avatar-image-input");
   const hideAvatarNames = document.querySelector("#hide-avatar-names");
+  const watermarkControl = document.querySelector("#watermark-control");
+  const redactWatermark = document.querySelector("#redact-watermark");
   const previewMasks = document.querySelector("#mask-preview");
   const workspace = document.querySelector("#workspace");
   const importPanel = document.querySelector("#import-panel");
@@ -160,6 +162,9 @@
     const count = regions.filter(region => region.enabled !== false).length;
     const uncertain = regions.filter(region => region.pending && !region.reviewed).length;
     const hasSpeakers = regions.some(region => region.speaker !== undefined);
+    const watermark = regions.find(region => region.type === "watermark");
+    watermarkControl.hidden = !watermark;
+    redactWatermark.checked = !!watermark && watermark.enabled !== false;
     const opening = notice === "loading" || notice === "exampleLoading";
     const message = opening ? notice : scanStatus || notice;
     if (tryExample) tryExample.disabled = choose.disabled || opening;
@@ -733,8 +738,12 @@
   }
 
   function replacementBackground(image, region) {
-    if (!backgroundColors.has(region)) backgroundColors.set(region, sampleBackground(image, region));
-    return backgroundColors.get(region) || (region.type === "avatar" || region.quoteSender ? null : maskColor);
+    let cached = backgroundColors.get(region);
+    if (cached?.image !== image) {
+      cached = { image, color: sampleBackground(image, region) };
+      backgroundColors.set(region, cached);
+    }
+    return cached.color || (region.type === "avatar" || region.quoteSender ? null : maskColor);
   }
 
   function eraseRegion(target, { x, y, width, height }, background) {
@@ -747,6 +756,11 @@
   }
 
   function paint(target, image, regions, settings, review = false, draft = null) {
+    const watermark = regions.find(region => region.type === "watermark");
+    if (watermark) {
+      if (!review && watermark.enabled !== false) image = watermark.image;
+      regions = regions.filter(region => region.type !== "watermark");
+    }
     const { width, height } = target.canvas;
     target.setTransform(1, 0, 0, 1, 0, 0);
     target.clearRect(0, 0, width, height);
@@ -1051,6 +1065,21 @@
     return regions;
   }
 
+  function detectWatermark(image, sample, pane) {
+    const pattern = WorkspaceWatermark.findPattern(sample.getImageData(0, 0, sample.canvas.width, sample.canvas.height), pane);
+    if (!pattern) return null;
+    const clean = document.createElement("canvas");
+    clean.width = image.width;
+    clean.height = image.height;
+    const target = clean.getContext("2d", renderContextOptions);
+    if (!target) return null;
+    target.drawImage(image, 0, 0);
+    const pixels = target.getImageData(0, 0, clean.width, clean.height);
+    WorkspaceWatermark.repair(pixels, pattern);
+    target.putImageData(pixels, 0, 0);
+    return { type: "watermark", image: clean, enabled: true };
+  }
+
   function scanCurrent() {
     const image = bitmap;
     if (!image) return;
@@ -1146,8 +1175,16 @@
         }
 
         const previous = masks();
+        let watermark = previous.find(region => region.type === "watermark");
+        if (!watermark && visual.workspaceTabs) {
+          try {
+            watermark = detectWatermark(image, sampleContext, visual.desktopPane);
+          } catch {
+            // Watermark processing can fail independently of the ordinary masks.
+          }
+        }
         const manual = previous.filter(region => !region.type);
-        const reviewed = previous.filter(region => region.type && region.reviewed);
+        const reviewed = previous.filter(region => region.type && region.type !== "watermark" && region.reviewed);
         const matched = new Set();
         const messageLines = SensitiveText.mergeMessageLines(lines, visual.messages, messageReadings);
         const detected = stabilizeSpeakerIds(detections(messageLines, visual, inlineNames, image, sample), previous).map(region => {
@@ -1160,9 +1197,10 @@
           return { ...reviewedRegion, ...regionBounds(decision), originalBounds: decision.originalBounds };
         });
         const adjusted = reviewed.filter(region => region.originalBounds && !matched.has(region));
-        const next = [...manual, ...detected, ...adjusted];
+        const next = [...manual, ...detected, ...adjusted, ...(watermark ? [watermark] : [])];
         if (next.length !== previous.length || next.some((region, index) => {
           const before = previous[index];
+          if (region === before) return false;
           const heightChanged = (region.detectedBounds || before.detectedBounds) && region.height !== before.height;
           return heightChanged || region.enabled !== before.enabled || region.type !== before.type || region.speaker !== before.speaker ||
             region.pending !== before.pending || region.avatarNickname !== before.avatarNickname ||
@@ -1171,7 +1209,7 @@
           history.push(next);
           redraw();
         }
-        notice = !text || visual.faceScanIncomplete ? "scanPartial" : detected.length ? "" : "noMatches";
+        notice = !text || visual.faceScanIncomplete ? "scanPartial" : detected.length || watermark ? "" : "noMatches";
       } catch {
         if (version === scanVersion) notice = "ocrFailed";
       } finally {
@@ -1299,7 +1337,7 @@
     const point = { ...position, width: 0, height: 0 };
     let hit = -1;
     for (const [index, region] of regions.entries()) {
-      if (showMasks && region.enabled === false) continue;
+      if (region.type === "watermark" || (showMasks && region.enabled === false)) continue;
       if (contains(region, point) && (hit === -1 || area(region) <= area(regions[hit]))) hit = index;
     }
     return hit;
@@ -1313,7 +1351,7 @@
     let closest = null;
     let distance = Infinity;
     for (const region of masks()) {
-      if (region.enabled === false) continue;
+      if (region.type === "watermark" || region.enabled === false) continue;
       for (const corner of corners) {
         const { x, y } = cornerPoint(region, corner);
         const dx = (point.x - x) * scaleX * (corner.right ? -1 : 1);
@@ -1470,6 +1508,12 @@
 
   for (const control of [style, markSpeakers, hideAvatarNames]) control.addEventListener("change", updateAppearance);
   for (const control of [opacity, blurStrength]) control.addEventListener("input", updateAppearance);
+
+  redactWatermark.addEventListener("change", () => {
+    history.push(masks().map(region => region.type === "watermark"
+      ? { ...region, enabled: redactWatermark.checked } : region));
+    updateAppearance();
+  });
 
   clear.addEventListener("click", () => {
     history.push(masks().map(region => ({ ...region, enabled: false, reviewed: true })));

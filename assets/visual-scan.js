@@ -336,14 +336,17 @@
         chat.groupTitle = chat.titleCrop;
       }
     }
+    const sidebarPreviewReadings = [];
     if (readTitle && chat.sidebarPreviewCrops?.length) {
       const readings = await readTitle(chat.sidebarPreviewCrops.slice(0, 24)).catch(() => new Map());
       for (const [area, reading] of readings) {
         if (!reading.line || !(reading.confidence >= 52)) continue;
+        const bounds = { x0: area.x0 - 3, x1: area.x1 + 3, y0: area.y0 - 3, y1: area.y1 + 3 };
+        sidebarPreviewReadings.push({ line: reading.line, area: bounds });
         const height = area.y1 - area.y0;
-        const sender = ChatLayout.previewSender(reading.line, { ...area,
-          x0: area.x0 - 3, x1: area.x1 + 3, y0: area.y0 - 3, y1: area.y1 + 3 });
-        if (sender && sender.x0 <= area.x0 + .55 * height && sender.y1 - sender.y0 <= 1.6 * height) chat.sidebarNames.push(sender);
+        const sender = ChatLayout.previewSender(reading.line, bounds);
+        if (sender && sender.x0 <= area.x0 + .55 * height && sender.y1 - sender.y0 <= 1.6 * height &&
+            !chat.sidebarNames.some(box => overlap(box, sender) >= .84)) chat.sidebarNames.push(sender);
       }
     }
     if (readNicknames && chat.quoteSenders.some(({ box }) => !chat.speakerIds.has(box))) {
@@ -462,7 +465,7 @@
       associatedNames: [...associatedNames, ...(chat.sidebarNames || []), ...captionNames.map(({ box }) => box),
         ...(chat.composerTarget ? [chat.composerTarget] : [])],
       participantNames: associatedNames,
-      addressBodies, knownNameCrops: knownNameCrops.slice(0, 18),
+      sidebarPreviewReadings, addressBodies, knownNameCrops: knownNameCrops.slice(0, 18),
       captionLabels: [...new Set(captionNames.map(({ text }) => text))], faceScanIncomplete,
       colorCrops: colorCrops.filter(box => !inSticker(box)) };
   }

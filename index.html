@@ -13,12 +13,13 @@
   <script src="assets/ocr/tesseract.min.js" defer></script>
   <script src="assets/sensitive-text.js?v=8" defer></script>
   <script src="assets/chat-layout-model.js" defer></script>
-  <script src="assets/chat-layout.js?v=28" defer></script>
-  <script src="assets/visual-scan.js?v=24" defer></script>
-  <script src="assets/chat-mentions.js?v=15" defer></script>
+  <script src="assets/chat-layout.js?v=29" defer></script>
+  <script src="assets/visual-scan.js?v=25" defer></script>
+  <script src="assets/chat-mentions.js?v=16" defer></script>
   <script src="assets/highlight-mentions.js?v=2" defer></script>
   <script src="assets/image-handoff.js?v=1" defer></script>
-  <script src="assets/redactor.js?v=34" defer></script>
+  <script src="assets/workspace-watermark.js?v=1" defer></script>
+  <script src="assets/redactor.js?v=35" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#main" data-zh-cn="跳到工具">Skip to the tool</a>
@@ -109,6 +110,10 @@
             <label class="mask-toggle">
               <input type="checkbox" id="hide-avatar-names" role="switch" autocomplete="off" checked>
               <span data-zh-cn="隐藏头像旁昵称">Hide names beside avatars</span>
+            </label>
+            <label class="mask-toggle" id="watermark-control" hidden>
+              <input type="checkbox" id="redact-watermark" role="switch" autocomplete="off">
+              <span data-zh-cn="脱敏斜向水印">Redact diagonal watermark</span>
             </label>
           </div>
         </div>

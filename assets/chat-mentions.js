@@ -591,10 +591,31 @@
     return boxes;
   }
 
+  function sidebarMentions(lines, { sidebarPreviewAreas = [], sidebarPreviewReadings = [] }, aliases) {
+    const names = [];
+    function collect(line, area) {
+      if (!/[@＠]/u.test(line.text)) return;
+      const spans = line.spans.filter(({ box }) => box && inside(area, box));
+      if (!spans.length) return;
+      for (const { from, to } of ranges(line, spans[0].start, spans.at(-1).end, aliases, true, 95)) {
+        const box = exactBoxForRange(line, from, to) || boxForRange(line, from, to);
+        if (box && inside(area, box) && !names.some(name => inside(name, box) || inside(box, name))) names.push(box);
+      }
+    }
+    for (const { line, area } of sidebarPreviewReadings) collect(line, area);
+    for (const line of lines) {
+      if (!/[@＠]/u.test(line.text) || (line.confidence ?? 70) < 42) continue;
+      for (const area of sidebarPreviewAreas) {
+        if (line.box.y0 < area.y1 && line.box.y1 > area.y0 && line.box.x0 < area.x1 && line.box.x1 > area.x0) collect(line, area);
+      }
+    }
+    return names;
+  }
+
   function findRegions(lines, layout, canvas) {
     const aliases = aliasesFor(lines, layout.participantNames);
     const names = readingRuns(lines, layout, aliases, canvas).flatMap(({ names }) => names.map(({ box }) => box));
-    return [...names, ...repeatedAccounts(lines, layout.header)];
+    return [...names, ...sidebarMentions(lines, layout, aliases), ...repeatedAccounts(lines, layout.header)];
   }
 
   async function refineRegions(lines, layout, canvas, readCrops) {
@@ -642,6 +663,7 @@
       else if (names[index].pending) names[index] = resolved;
     };
     const exactBounds = { preserveBounds: true };
+    for (const box of sidebarMentions(lines, layout, aliases)) add(box, exactBounds);
     for (const { line, match, body, crop } of direct) {
       const reading = crops.get(crop);
       const local = reading?.confidence >= 56 && reading.line;

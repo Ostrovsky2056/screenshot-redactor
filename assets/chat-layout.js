@@ -241,8 +241,8 @@
     return columns;
   }
 
-  function pixelNickname(pixels, tone, area, edge, side, size, gap = Math.max(4, size * .13)) {
-    const columns = inkColumns(pixels, tone, area);
+  function pixelNickname(pixels, tone, area, edge, side, size, gap = Math.max(4, size * .13), contrast = 46) {
+    const columns = inkColumns(pixels, tone, area, contrast);
     if (side === "right") columns.reverse();
     const nearest = columns[0];
     if (!nearest || Math.abs(nearest.x0 - edge) > size * .43) return null;
@@ -255,7 +255,7 @@
     const rows = new Uint16Array(height(box));
     for (let y = box.y0; y < box.y1; y++) {
       for (let x = box.x0; x < box.x1; x++) {
-        if (distance(pixels.data, pixelIndex(pixels, x, y), tone) > 46) rows[y - box.y0]++;
+        if (distance(pixels.data, pixelIndex(pixels, x, y), tone) > contrast) rows[y - box.y0]++;
       }
     }
     // Keep the main line of glyphs across sparse rows, without joining an isolated rule.
@@ -1485,8 +1485,8 @@
   }
 
   function workspacePreviews(pixels, lines, { entries, bounds: sidebar }) {
-    const names = [], crops = [];
-    if (!sidebar) return { names, crops };
+    const names = [], crops = [], areas = [];
+    if (!sidebar) return { names, crops, areas };
     for (const { avatar, name, shortcut } of entries) {
       if (shortcut) continue;
       const size = length(avatar);
@@ -1494,43 +1494,56 @@
         y0: Math.max(avatar.y0 + .59 * size, (name?.box.y1 ?? avatar.y0) + .12 * size),
         y1: Math.min(pixels.height, avatar.y1 + .36 * size) };
       if (area.y0 >= area.y1) continue;
+      areas.push(area);
       const expectedLeft = avatar.x1 + .86 * size;
       const sender = lines.filter(line => line.box.y1 > area.y0 && line.box.y0 < area.y1)
         .map(line => previewSender(line, area))
         .find(box => box && box.x0 <= expectedLeft && height(box) <= .51 * size);
-      if (sender) {
-        names.push(sender);
-        continue;
-      }
+      if (sender) names.push(sender);
       const tone = dominantTone(pixels, area);
       if (!tone) continue;
       const row = textRows(pixels, tone, area).find(box => height(box) >= .11 * size && height(box) <= .47 * size);
       if (!row) continue;
       const box = toolbarText(pixels, tone, { ...area, ...row }, Math.max(4, .38 * size), expectedLeft - area.x0);
-      if (box && width(box) >= size && box.x0 <= expectedLeft) crops.push(box);
+      if (box && width(box) >= size && box.x0 <= expectedLeft) {
+        // Reread when the first pass stopped at the sender or skipped visible text later in the preview.
+        const complete = sender && lines.some(line => line.confidence >= 68 && centerY(line.box) >= box.y0 &&
+          centerY(line.box) <= box.y1 && line.box.x0 <= box.x0 + .13 * size && line.box.x1 >= box.x1 - .10 * size &&
+          line.box.x1 <= area.x1 + .2 * size);
+        if (!complete) crops.push(box);
+      }
     }
-    return { names, crops };
+    return { names, crops, areas };
   }
 
-  function workspaceNickname(pixels, tone, lines, { avatar, bubble, size, side }, pane) {
-    if (side !== "left" || !tone || !bubble.hasText || bubble.y0 - avatar.y0 < .36 * size) return null;
-    const area = { x0: bubble.x0 + .10 * size, x1: Math.min(pane.x1, bubble.x0 + 5.7 * size),
+  function workspaceNickname(pixels, tone, lines, { avatar, bubble, size, side, name }, pane) {
+    if (side !== "left" || !tone || !bubble.hasText || bubble.y0 - avatar.y0 < .36 * size) return name;
+    const area = { x0: Math.max(pane.x0, bubble.x0 - .10 * size), x1: Math.min(pane.x1, bubble.x0 + 5.7 * size),
       y0: Math.max(0, avatar.y0 - .04 * size), y1: Math.min(bubble.y0 - .06 * size, avatar.y0 + .73 * size) };
-    for (const line of lines) {
-      const parts = spanBoxes(line, area);
-      if (!parts.length || (line.confidence ?? 70) < 43) continue;
-      const start = parts[0].start, end = parts.at(-1).end;
-      const label = line.text.slice(start, end).trim();
-      const box = bounds(parts.map(part => part.box));
-      if (desktopLabel(label) && box.x0 <= bubble.x0 + 1.8 * size && height(box) >= .15 * size &&
-          height(box) <= .53 * size && box.y1 <= bubble.y0 - 1) return { box, label, line, start, end };
+    if (!name) {
+      for (const line of lines) {
+        const parts = spanBoxes(line, area);
+        if (!parts.length || (line.confidence ?? 70) < 43) continue;
+        const start = parts[0].start, end = parts.at(-1).end;
+        const label = line.text.slice(start, end).trim();
+        const box = bounds(parts.map(part => part.box));
+        if (desktopLabel(label) && box.x0 <= bubble.x0 + 1.8 * size && height(box) >= .15 * size &&
+            height(box) <= .53 * size && box.y1 <= bubble.y0 - 1) {
+          name = { box, label, line, start, end };
+          break;
+        }
+      }
     }
     const columns = inkColumns(pixels, tone, area, 70);
     const first = columns.find(column => height(column) >= .13 * size);
-    if (!first || first.x0 > bubble.x0 + 1.8 * size) return null;
-    const box = pixelNickname(pixels, tone, { ...area, x0: Math.max(area.x0, first.x0 - 2) },
-      first.x0, "left", size, Math.max(4, .48 * size));
-    return box && width(box) >= .32 * size ? { box, label: "" } : null;
+    if (!first || first.x0 > bubble.x0 + 1.8 * size) return name;
+    const ink = pixelNickname(pixels, tone, { ...area, x0: Math.max(area.x0, first.x0 - 2) },
+      first.x0, "left", size, Math.max(4, .48 * size), 70);
+    if (!ink || width(ink) < .32 * size) return name;
+    if (!name) return { box: ink, label: "" };
+    // Sparse OCR can keep the first word of a bilingual name and omit the rest of the row.
+    if (overlap(ink, name.box) < .63 || width(ink) <= 1.15 * width(name.box)) return name;
+    return { ...name, box: bounds([name.box, ink]) };
   }
 
   function workspaceInput(pixels, lines, pane) {
@@ -1770,15 +1783,22 @@
       const previews = workspacePreviews(pixels, lines, sidebar);
       conversation.sidebarNames.push(...previews.names);
       conversation.sidebarPreviewCrops = previews.crops;
+      conversation.sidebarPreviewAreas = previews.areas;
       conversation.chromeAvatars = workspaceAvatars(pixels, pane, header, sidebar);
-      const names = [];
+      const boxes = [...conversation.associatedNames];
+      let changedNames = false;
       for (const profile of pairs) {
-        if (profile.name) continue;
-        profile.name = workspaceNickname(pixels, scan.tone, lines, profile, pane);
-        if (profile.name) names.push(profile.name.box);
+        const previous = profile.name;
+        const name = workspaceNickname(pixels, scan.tone, lines, profile, pane);
+        if (!name || name === previous) continue;
+        profile.name = name;
+        const index = previous ? boxes.indexOf(previous.box) : -1;
+        if (index >= 0) boxes[index] = name.box;
+        else boxes.push(name.box);
+        changedNames = true;
       }
-      if (names.length) {
-        conversation.associatedNames = [...conversation.associatedNames, ...names];
+      if (changedNames) {
+        conversation.associatedNames = boxes;
         regroupDesktopSpeakers(pixels, conversation);
       }
     }

@@ -540,7 +540,12 @@ test("recognizes a tabbed desktop workspace across a sidebar gutter and preserve
     pic.avatar(pane + 22, y, [178, 136, 188]);
     pic.fill(pane + 80, y + 36, 235, 54, [231, 231, 233], 9);
     pic.fill(pane + 82, y + 12, 2, 2, [125, 130, 135]);
-    senders.push(pic.label("Mira Ray | 陈 青", pane + 132, y + 9, index !== 0, 8));
+    if (index === 1) {
+      senders.push(pic.label("Mira Ray | 陈 青", pane + 82, y + 9, false, 8));
+      pic.label("Mira", pane + 82, y + 9, true, 8);
+    } else {
+      senders.push(pic.label("Mira Ray | 陈 青", pane + 132, y + 9, index !== 0, 8));
+    }
     bodies.push(pic.label("Please review the draft", pane + 92, y + 53, true, 8));
   }
   for (const y of [272, 545]) {

@@ -275,3 +275,19 @@ test("replaces a pending message suggestion when a caption confirms the exact na
     { box: { x0: 52, y0: 28, x1: 92, y1: 37 }, pending: false, preserveBounds: true },
   ]);
 });
+
+test("redacts explicit mentions in workspace sidebar previews and preserves the surrounding text", async () => {
+  const sidebar = { x0: 0, y0: 0, x1: 400, y1: 300 };
+  const direct = line("Ada Lin: @River review the notes", 75);
+  const firstPass = line("Ada Lin:", 120);
+  const reread = line("Ada Lin: @June review the draft", 120);
+  const email = line("Ada Lin: reach work@example.com", 160);
+  const navigation = line("@Settings", 22);
+  const areas = [direct.box, reread.box, email.box].map(box => ({ ...box, x0: box.x0 - 1, y0: box.y0 - 1, x1: box.x1 + 1, y1: box.y1 + 1 }));
+  const chat = { ...layout, sidebar, sidebarPreviewAreas: areas, sidebarPreviewReadings: [{ line: reread, area: areas[1] }] };
+  const regions = await refineRegions([direct, firstPass, email, navigation], chat, null, async () => new Map());
+  assert.deepEqual(regions.sort((a, b) => a.box.y0 - b.box.y0), [
+    { box: {x0: 112, x1: 162, y0: 75, y1: 84}, pending: false, preserveBounds: true },
+    { box: {x0: 112, x1: 152, y0: 120, y1: 129}, pending: false, preserveBounds: true },
+  ]);
+});
