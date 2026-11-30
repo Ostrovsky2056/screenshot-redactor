@@ -53,6 +53,34 @@ test("preserves the desktop composer when a large face box crosses into it", asy
   assert.deepEqual(result.associatedNames, [target]);
 });
 
+test("keeps faces inside a chat video out of the avatar masks", async t => {
+  const width = 240, height = 210;
+  const pixels = { width, height, data: new Uint8ClampedArray(width * height * 4).fill(247) };
+  const canvas = { width, height, getContext: () => ({ getImageData: () => pixels }) };
+  const video = { x0: 46, y0: 51, x1: 149, y1: 174 };
+  const videoFace = { originX: 41, originY: 39, width: 109, height: 94 };
+  const otherFace = { originX: 183, originY: 163, width: 25, height: 28 };
+  global.ChatLayout = { findRegions: () => ({
+    avatars: [], associatedNames: [], messages: [], quoteBodies: [], graphics: [video], profiles: [], quoteSenders: [],
+    speakerIds: new Map(), artwork: [video],
+  }), stickerRegions: () => [], videoRegions: () => [video] };
+  global.ChatLayoutModel = {};
+  global.HighlightMentions = { findCrops: () => [] };
+  t.after(() => {
+    delete global.ChatLayout;
+    delete global.ChatLayoutModel;
+    delete global.HighlightMentions;
+  });
+  const detector = { detect: () => ({ detections: [videoFace, otherFace].map(boundingBox => ({ boundingBox })) }) };
+
+  const result = await findRegions(canvas, [], detector, () => true);
+  assert.deepEqual(result.videos, [video]);
+  assert.deepEqual(result.graphics, []);
+  assert.equal(result.faceScanIncomplete, false);
+  assert.equal(result.avatars.length, 1);
+  assert(result.avatars[0].x0 > video.x1);
+});
+
 test("rereads a missed sidebar preview and returns only its sender span", async t => {
   const width = 250, height = 200;
   const pixels = { width, height, data: new Uint8ClampedArray(width * height * 4).fill(247) };

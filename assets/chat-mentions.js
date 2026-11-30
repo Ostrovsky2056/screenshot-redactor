@@ -314,9 +314,9 @@
   }
 
   function readingRuns(lines, { avatars, messages, quoteBodies, participantNames, groupTitle, sidebar,
-    workspaceTabs, workspaceComposer, stickers = [] }, aliases, canvas) {
+    workspaceTabs, workspaceComposer, stickers = [], videos = [] }, aliases, canvas) {
     const quoteStarts = new Map(quoteBodies.map(({ line, start }) => [line, start]));
-    const excluded = [...avatars, ...stickers];
+    const excluded = [...avatars, ...stickers, ...videos];
     const found = [];
     for (const line of lines) {
       const quoted = quoteStarts.has(line);

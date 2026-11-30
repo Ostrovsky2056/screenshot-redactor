@@ -1,6 +1,7 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
-const { findRegions, matchQuoteSpeakers, titleBounds, additionalPortraits, messageSenderLayout, captionNames, stickerRegions } = require("../assets/chat-layout.js");
+const { findRegions, matchQuoteSpeakers, titleBounds, additionalPortraits, messageSenderLayout, captionNames, stickerRegions,
+  videoRegions } = require("../assets/chat-layout.js");
 const mentions = require("../assets/chat-mentions.js");
 const { boxForRange } = require("../assets/sensitive-text.js");
 const model = require("../assets/chat-layout-model.js");
@@ -929,6 +930,7 @@ test("uses the divider when title letters resemble an avatar and bubble", () => 
   const result = findRegions(pic, pic.lines, model);
   assert.deepEqual(result.groupTitle, title.box);
   assert.equal(result.titleCrop, null);
+  assert(!result.header?.portrait);
   assert.equal(result.avatars.length, 2);
   assert.equal(result.messages.length, 2);
 });
@@ -1119,6 +1121,67 @@ test("finds a painted rectangular sticker beside a bottom-aligned portrait", () 
   pic.label("SEND", 124, 225);
   const result = findRegions(pic, pic.lines, model);
   assert(covers(stickerRegions(pic, result, [portrait]), { x0: 89, y0: 118, x1: 231, y1: 262 }));
+});
+
+test("groups a first-time sender whose sticker has disconnected artwork", () => {
+  const pic = frame(false, 840, 550);
+  pic.label("Project notes (4)", 21, 16);
+  pic.fill(0, 53, 840, 2, [232, 232, 232]);
+  for (const y of [139, 241]) {
+    pic.avatar(22, y, [128, 178, 214]);
+    pic.label("Mira", 89, y + 4);
+    pic.fill(86, y + 29, 169, 48, [232, 232, 235], 8);
+    pic.label("Sounds good", 102, y + 45);
+  }
+  const right = { x0: 770, y0: 427, x1: 818, y1: 475 };
+  pic.avatar(right.x0, right.y0, [125, 90, 158]);
+  pic.fill(628, 440, 65, 76, [140, 84, 153], 27);
+  pic.fill(641, 452, 40, 42, [233, 140, 107], 17);
+  pic.fill(701, 451, 36, 65, [222, 176, 88], 17);
+  // A square at the same inset with no adjacent message is not a speaker.
+  pic.avatar(770, 322, [124, 180, 116]);
+
+  const chat = findRegions(pic, pic.lines, model);
+  const outgoing = chat.avatars.find(box => covers([box], right));
+  const incoming = chat.avatars.find(box => box.x0 < 100);
+  assert(outgoing && incoming);
+  assert.equal(chat.avatars.filter(box => box.x0 > 700).length, 1);
+  assert.notEqual(chat.speakerIds.get(outgoing), undefined);
+  assert.notEqual(chat.speakerIds.get(outgoing), chat.speakerIds.get(incoming));
+  assert(covers(stickerRegions(pic, chat, chat.avatars), { x0: 628, y0: 440, x1: 737, y1: 516 }));
+});
+
+test("recovers a video touching the chat divider without treating a photo timer as a video", () => {
+  const pic = frame(false, 840, 600);
+  pic.label("Project notes (4)", 21, 16);
+  pic.fill(0, 53, 840, 2, [232, 232, 232]);
+  const video = { x0: 88, y0: 55, x1: 262, y1: 295 };
+  pic.fill(88, 55, 174, 240, [77, 91, 126]);
+  pic.fill(109, 77, 125, 112, [175, 122, 122], 12);
+  pic.fill(95, 184, 156, 103, [125, 105, 165], 8);
+  const cx = 175, cy = 156, radius = 26;
+  for (let y = -radius - 1; y <= radius + 1; y++) {
+    for (let x = -radius - 1; x <= radius + 1; x++) {
+      const ring = Math.abs(Math.hypot(x, y) - radius) <= 1.15;
+      const triangle = x >= -7 && x <= 11 && Math.abs(y) <= (11 - x) / 2;
+      if (ring || triangle) pic.fill(cx + x, cy + y, 1, 1, [255, 255, 255]);
+    }
+  }
+  pic.fill(515, 149, 174, 231, [125, 105, 165], 8);
+  pic.fill(538, 165, 118, 121, [190, 130, 111], 16);
+  pic.label("1:02", 642, 352, true, 8);
+  for (const y of [349, 458]) {
+    pic.avatar(22, y, [128, 178, 214]);
+    pic.label("Mira", 89, y + 4);
+    pic.fill(86, y + 29, 169, 48, [232, 232, 235], 8);
+    pic.label("Sounds good", 102, y + 45);
+  }
+
+  const chat = findRegions(pic, pic.lines, model);
+  assert(!covers(chat.artwork, video));
+  const videos = videoRegions(pic, pic.lines, chat);
+  assert.equal(videos.length, 1);
+  assert(covers(videos, video));
 });
 
 test("keeps a rounded photograph eligible for redaction", () => {

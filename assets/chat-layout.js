@@ -420,7 +420,100 @@
       (box.fill >= .6 || hasCardOutline(pixels, tone, box)));
   }
 
-  function mediaProfiles(pixels, tone, lines, cards, avatars, textProfiles, pane) {
+  const playCircle = Array.from({ length: 12 }, (_, index) => {
+    const angle = Math.PI * index / 6;
+    return [Math.cos(angle), Math.sin(angle)];
+  });
+
+  function videoControl(pixels, box, duration) {
+    const size = Math.min(width(box), height(box));
+    const middle = (box.x0 + box.x1) / 2;
+    const step = Math.max(1, Math.round(size / 145));
+    const reach = .22 * height(box);
+    const { data } = pixels;
+    const white = (x, y) => {
+      const at = pixelIndex(pixels, x, y);
+      return data[at] >= 232 && data[at + 1] >= 232 && data[at + 2] >= 232;
+    };
+    for (let y = Math.ceil(centerY(box) - reach); y <= centerY(box) + reach; y += step) {
+      if (!duration && !white(middle, y)) continue;
+      for (let radius = Math.max(7, Math.ceil(.06 * size)); radius <= .22 * size; radius += step) {
+        const slack = Math.max(2, .067 * radius);
+        const onRing = (dx, dy) => {
+          for (const r of [radius - slack / 2, radius, radius + slack / 2]) {
+            if (white(middle + dx * r, y + dy * r)) return true;
+          }
+          return false;
+        };
+        if (!onRing(0, -1) || !onRing(0, 1)) continue;
+        // A pale circle can be part of the image. Check the play glyph or the duration label as well.
+        const triangle = white(middle - .15 * radius, y - .17 * radius) &&
+          white(middle - .15 * radius, y + .17 * radius) && white(middle + .20 * radius, y) &&
+          !white(middle + .18 * radius, y - .27 * radius) && !white(middle + .18 * radius, y + .27 * radius);
+        if (!triangle && !duration) continue;
+        let strokes = 0;
+        for (const [dx, dy] of playCircle) {
+          if (!onRing(dx, dy)) continue;
+          if (!white(middle + dx * (radius - 2 * slack), y + dy * (radius - 2 * slack)) ||
+              !white(middle + dx * (radius + 2 * slack), y + dy * (radius + 2 * slack))) strokes++;
+        }
+        if (strokes >= 9) return true;
+      }
+    }
+    return false;
+  }
+
+  function videoRegions(pixels, lines, { artwork, tone, desktopPane, header, groupTitle, profiles }) {
+    if (!artwork || !tone || !(header || groupTitle || profiles.length)) return [];
+    const pane = desktopPane || header?.pane || { x0: 0, x1: pixels.width };
+    const divider = !header && groupTitle ? headerDivider(pixels, .16 * pixels.height, pane, true) : null;
+    const top = Math.ceil(header?.bodyTop ?? Math.max(groupTitle?.y1 ?? 0, (divider ?? -1) + 1));
+    const minimum = Math.max(30, .045 * Math.min(width(pane), pixels.height));
+    // A thumbnail touching the divider can belong to the same component as the header.
+    const cut = top > 0 ? components(pixels, tone, top, pixels.height, 14, 0, pane)
+      .filter(box => box.y0 <= top + 2 && !artwork.some(other => other.y0 >= top - 2 &&
+        width(other) >= .8 * width(box) && height(other) >= .8 * height(box) && overlap(box, other) >= .9)) : [];
+    const times = lines.filter(({ text }) => /^\s*\d{1,2}(?:\s*:\s*\d{2}){1,2}\s*$/u.test(text));
+    return [...artwork, ...cut].filter(box => {
+      const w = width(box), h = height(box);
+      if (box.y0 < top - 2 || box.x0 < pane.x0 || box.x1 > pane.x1 || w < minimum || h < minimum ||
+          w > .85 * width(pane) || w < .40 * h || w > 2.4 * h || box.fill < .65) return false;
+      if (profiles.some(({ avatar }) => w <= 1.13 * width(avatar) && h <= 1.13 * height(avatar) &&
+          overlap(box, avatar) >= .85)) return false;
+      const duration = times.some(({ box: time }) => time.y0 >= box.y0 + .67 * h && time.y1 <= box.y1 &&
+        time.x0 >= box.x0 && time.x1 <= box.x1 && Math.min(time.x0 - box.x0, box.x1 - time.x1) <= .22 * w);
+      return videoControl(pixels, box, duration);
+    });
+  }
+
+  function splitSticker(pixels, tone, shapes, avatar, side, occupied) {
+    const size = length(avatar);
+    const left = side === "left";
+    const distanceToAvatar = box => left ? box.x0 - avatar.x1 : avatar.x0 - box.x1;
+    const pieces = shapes.filter(box => {
+      const distance = distanceToAvatar(box);
+      return distance >= .08 * size && distance <= 3.3 * size &&
+        box.y0 >= avatar.y0 - .45 * size && box.y0 <= avatar.y0 + .85 * size &&
+        width(box) >= .24 * size && width(box) <= 2.1 * size && height(box) >= .42 * size &&
+        height(box) <= 2.65 * size && box.fill < .93 && !occupied(box);
+    });
+    for (const near of pieces) {
+      if (distanceToAvatar(near) > 1.25 * size) continue;
+      for (const far of pieces) {
+        const gap = left ? far.x0 - near.x1 : near.x0 - far.x1;
+        const shared = Math.min(near.y1, far.y1) - Math.max(near.y0, far.y0);
+        if (gap < 0 || gap > .35 * size || shared < .45 * Math.min(height(near), height(far))) continue;
+        const box = bounds([near, far]);
+        if (box.y0 > avatar.y0 + .45 * size || width(box) < 1.25 * size || height(box) < .82 * size ||
+            width(box) > 1.72 * height(box) || !limitedPalette(pixels, box, tone)) continue;
+        return { ...box, fill: (near.fill * width(near) * height(near) + far.fill * width(far) * height(far)) /
+          (width(box) * height(box)) };
+      }
+    }
+    return null;
+  }
+
+  function mediaProfiles(pixels, tone, lines, cards, shapes, avatars, textProfiles, pane) {
     const occupied = textProfiles.flatMap(({ avatar, bubble }) => [avatar, bubble]);
     const isOccupied = box => occupied.some(other => overlap(other, box) > .55);
     const profiles = [];
@@ -448,6 +541,17 @@
         if (!name && !inChatLane && Math.abs(drop) > .2 * size) continue;
         nearest = { ...profile, name };
         nearestDistance = separation;
+      }
+      // A sticker may have separate pieces, with none wide enough to be a media card by itself.
+      if (!nearest && avatar.fill >= .72 && textProfiles.some(profile => {
+        const inset = profile.side === "left" ? profile.avatar.x0 - pane.x0 : pane.x1 - profile.avatar.x1;
+        return Math.abs(inset - margin) <= .46 * size && Math.abs(profile.size - size) <= .23 * size;
+      })) {
+        const bubble = splitSticker(pixels, tone, shapes, avatar, side, isOccupied);
+        if (bubble) {
+          const profile = { avatar, bubble, side, size };
+          nearest = { ...profile, name: nickname(pixels, tone, lines, profile) };
+        }
       }
       if (nearest) {
         profiles.push(nearest);
@@ -1332,7 +1436,7 @@
     groupSpeakers(pixels, profiles, grouping);
     const recovered = repeatedAvatars(pixels, tone, shapes, colorCrops, profiles, lines, titleArea, speakerIds, divider, pane);
     const unpairedAvatars = [...recovered, ...likelyAvatars].filter(box => !titleArea || overlap(box, titleArea) < .65);
-    const media = mediaProfiles(pixels, tone, lines, cards.filter(box => !insideCard(box)), unpairedAvatars, profiles, pane);
+    const media = mediaProfiles(pixels, tone, lines, cards.filter(box => !insideCard(box)), messageShapes, unpairedAvatars, profiles, pane);
     groupSpeakers(pixels, media, grouping);
     profiles.push(...media);
     if (media.length && !groupTitle && !titleCrop && profiles.length >= 2) {
@@ -1343,8 +1447,8 @@
     const paired = new Set(media.map(({ avatar }) => avatar));
     const avatars = avatarSlots(profiles, recovered.filter(avatar => !paired.has(avatar)), pixels, speakerIds, pane);
     const mediaCards = new Set(media.map(({ bubble }) => bubble));
-    const artwork = shapes.filter(box => width(box) >= minimum && height(box) >= minimum &&
-      box.x0 > pane.x0 && box.y0 > 0 && box.x1 < pane.x1 && box.y1 < pixels.height);
+    const artwork = [...new Set([...shapes.filter(box => width(box) >= minimum && height(box) >= minimum &&
+      box.x0 > pane.x0 && box.y0 > 0 && box.x1 < pane.x1 && box.y1 < pixels.height), ...mediaCards])];
     const graphics = artwork.filter(box => mediaCards.has(box) || box.fill >= .5);
     const { senders, quoteBodies } = quotes(pixels, tone, shapes, lines, profiles);
     matchQuoteSpeakers(profiles, senders, speakerIds);
@@ -1865,7 +1969,12 @@
       conversation.groupTitle = header.confirmed ? header.title : null;
       conversation.titleCrop = null;
     } else if (header?.portrait || (header && !scan.groupTitle)) {
-      conversation.header = { ...header, title: scan.groupTitle || header.title };
+      const title = scan.groupTitle || header.title;
+      const { portrait } = header;
+      // A dense title glyph can also match the shape of a small portrait.
+      const insideTitle = portrait && portrait.x0 >= title.x0 && portrait.x1 <= title.x1 &&
+        portrait.y0 >= title.y0 && portrait.y1 <= title.y1;
+      conversation.header = { ...header, title, portrait: insideTitle ? undefined : portrait };
       if (header.confirmed || scan.groupTitle) conversation.groupTitle = conversation.header.title;
     }
     conversation.messages = scan.messages.filter(box => centerY(box) >= bodyTop);
@@ -2191,7 +2300,7 @@
   }
 
   const chat = { findRegions, pairInputs, matchQuoteSpeakers, titleBounds, additionalPortraits, desktopLabel, memberStatus, messageSenderLayout,
-    messageCaptionCrops, captionNames, stickerRegions, previewSender, composerRecipient };
+    messageCaptionCrops, captionNames, stickerRegions, videoRegions, previewSender, composerRecipient };
   if (typeof module !== "undefined") module.exports = chat;
   else window.ChatLayout = chat;
 })();

@@ -974,8 +974,9 @@
   }
 
   function detections(lines, visual, inlineNames, image, sample) {
-    const stickers = visual.stickers;
-    const regions = SensitiveText.findRegions(lines, image, sample, stickers);
+    const { stickers, videos } = visual;
+    const artwork = [...stickers, ...videos];
+    const regions = SensitiveText.findRegions(lines, image, sample, artwork);
     function add(box, type, margin, {
       enabled = true, pending = false, avatarNickname = false, quoteSender = false, preserveBounds = false,
     } = {}) {
@@ -1020,7 +1021,7 @@
     }
     const quoteStarts = new Map(visual.quoteBodies.map(({ line, start }) => [line, start]));
     const nicknames = visual.profiles.map(profile => profile.name).filter(name => name?.line);
-    const knownRegions = [...visual.avatars, ...visual.associatedNames, ...stickers,
+    const knownRegions = [...visual.avatars, ...visual.associatedNames, ...artwork,
       ...inlineNames.filter(({ pending }) => !pending).map(({ box }) => box)];
     if (visual.groupTitle) knownRegions.push(visual.groupTitle);
     for (const line of lines) {
@@ -1035,7 +1036,7 @@
     for (const box of visual.messages) add(box, "bubble", 0, { enabled: false });
     for (const box of [...stickers, ...visual.graphics]) add(box, "graphic", 0, { enabled: false });
     SensitiveText.alignMaskHeights(regions.filter(region => !region.preserveBounds), lines, visual.messages, image, sample);
-    return SensitiveText.avoidStickers(regions, stickers, image, sample);
+    return SensitiveText.avoidStickers(regions, artwork, image, sample);
   }
 
   function stabilizeSpeakerIds(regions, previous) {
