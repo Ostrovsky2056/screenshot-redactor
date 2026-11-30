@@ -860,7 +860,8 @@
       const assets = new URL("assets/ocr/", document.baseURI);
       workerPromise = Tesseract.createWorker(ocrLanguages, Tesseract.OEM.LSTM_ONLY, {
         workerPath: new URL("worker.min.js", assets).href,
-        corePath: new URL("tesseract-core-lstm.wasm.js", assets).href,
+        // The worker picks the LSTM core using the browser’s WebAssembly capabilities.
+        corePath: assets.href,
         langPath: new URL("lang", assets).href,
         workerBlobURL: false,
         cacheMethod: "none",
