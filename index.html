@@ -5,10 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'">
   <meta name="description" content="Automatic screenshot redaction on your device. No uploads. Detect avatars, nicknames, and sensitive text in your browser, then copy the result or export a PNG." data-zh-cn-content="截图自动脱敏，全程在浏览器本地处理，无需上传。自动识别截图中的头像、昵称和敏感文字，支持复制脱敏图片和导出 PNG。">
-  <meta name="theme-color" content="#f4f1e9">
+  <meta name="theme-color" content="#040406">
   <title data-zh-cn="截图脱敏 · AI 创作实验室">Screenshot Redactor · AI Creation Lab</title>
-  <link rel="icon" type="image/png" sizes="128x128" href="assets/favicon.png">
-  <link rel="stylesheet" href="assets/site.css?v=10">
+  <link rel="icon" type="image/png" sizes="128x128" href="assets/favicon.png?v=4">
+  <link rel="stylesheet" href="assets/site-shell.css?v=1">
+  <link rel="stylesheet" href="assets/site.css?v=11">
+  <script src="assets/site-nav.js?v=1" defer></script>
   <script src="assets/i18n.js?v=2" defer></script>
   <script src="assets/ocr/tesseract.min.js" defer></script>
   <script src="assets/sensitive-text.js?v=8" defer></script>
@@ -21,19 +23,22 @@
   <script src="assets/workspace-watermark.js?v=1" defer></script>
   <script src="assets/redactor.js?v=37" defer></script>
 </head>
-<body>
-  <a class="skip-link" href="#main" data-zh-cn="跳到工具">Skip to the tool</a>
+<body class="subpage" id="top">
+  <a class="skip-link button" href="#main" data-zh-cn="跳到工具">Skip to the tool</a>
 
   <header class="site-header">
     <div class="shell header-inner">
-      <a class="brand" href="https://ostrovsky2056.github.io/" aria-label="AI Creation Lab home" data-zh-cn-aria-label="AI 创作实验室首页">
-        <img src="assets/favicon.png" width="128" height="128" alt="">
-        <span data-zh-cn="AI 创作实验室">AI Creation Lab</span>
+      <a class="brand" href="https://ostrovsky2056.github.io/" data-lab-path="/" aria-label="AI Creation Lab home" data-zh-cn-aria-label="AI 创作实验室首页">
+        <img class="brand-mark" src="assets/favicon.png?v=4" width="128" height="128" alt="">
+        <span class="brand-label">Ostrovsky2056</span>
       </a>
-      <nav class="header-links" aria-label="Site links" data-zh-cn-aria-label="站点链接">
-        <a href="https://github.com/Ostrovsky2056/screenshot-redactor"
-          aria-label="Project source and README on GitHub"
-          data-zh-cn-aria-label="在 GitHub 查看项目源码与说明">GitHub</a>
+      <nav class="site-nav" aria-label="Main navigation" data-zh-cn-aria-label="主导航">
+        <a href="#main" aria-current="page" data-zh-cn="工具">Tool</a>
+        <a href="https://ostrovsky2056.github.io/experiments/" data-lab-path="/experiments/" data-zh-cn="实验目录">Experiments</a>
+        <a href="https://ostrovsky2056.github.io/notes/" data-lab-path="/notes/" data-zh-cn="笔记">Notes</a>
+        <a href="https://ostrovsky2056.github.io/about/" data-lab-path="/about/" data-zh-cn="关于">About</a>
+      </nav>
+      <div class="header-actions">
         <details class="language-menu" data-language-menu hidden>
           <summary class="language-trigger">
             <span class="visually-hidden" data-zh-cn="站点语言">Site language</span>
@@ -45,11 +50,12 @@
             <button type="button" data-language-choice="zh-CN" lang="zh-CN" aria-pressed="false">简体中文</button>
           </div>
         </details>
-      </nav>
+        <a class="header-source arrow-link arrow-out" href="https://github.com/Ostrovsky2056/screenshot-redactor" aria-label="Project source and README on GitHub" data-zh-cn-aria-label="在 GitHub 查看项目源码与说明">GitHub</a>
+      </div>
     </div>
   </header>
 
-  <main class="shell" id="main" tabindex="-1">
+  <main class="shell redactor-page" id="main" tabindex="-1">
     <section class="intro" aria-labelledby="page-title">
       <div>
         <h1 id="page-title">
@@ -158,5 +164,24 @@
       </template>
     </section>
   </main>
+  <footer class="site-footer lab-footer">
+    <div class="shell lab-footer-main">
+      <a class="brand" href="https://ostrovsky2056.github.io/" data-lab-path="/" aria-label="AI Creation Lab home" data-zh-cn-aria-label="AI 创作实验室首页">
+        <img class="brand-mark" src="assets/favicon.png?v=4" width="128" height="128" alt="">
+        <span data-zh-cn="AI 创作实验室">AI Creation Lab</span>
+      </a>
+      <nav class="lab-footer-nav" aria-label="Footer navigation" data-zh-cn-aria-label="页脚导航">
+        <a href="https://ostrovsky2056.github.io/experiments/" data-lab-path="/experiments/" data-zh-cn="实验目录">Experiments</a>
+        <a href="https://ostrovsky2056.github.io/notes/" data-lab-path="/notes/" data-zh-cn="笔记与指南">Notes &amp; guides</a>
+        <a href="https://ostrovsky2056.github.io/about/" data-lab-path="/about/" data-zh-cn="关于实验室">About the lab</a>
+        <a href="https://ostrovsky2056.github.io/about/#local-processing" data-lab-path="/about/#local-processing" data-zh-cn="本地处理说明">On-device processing</a>
+      </nav>
+    </div>
+    <div class="shell lab-footer-bottom">
+      <a href="https://github.com/Ostrovsky2056">Ostrovsky2056</a>
+      <a href="https://github.com/Ostrovsky2056/Ostrovsky2056.github.io" data-zh-cn="本站源码">Site source</a>
+      <a class="arrow-link arrow-up" href="#top" data-zh-cn="返回顶部">Back to top</a>
+    </div>
+  </footer>
 </body>
 </html>
